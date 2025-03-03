@@ -1,60 +1,64 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from bs4 import BeautifulSoup
+from typing import List
 
 app = FastAPI()
 
-# Define the data model for the incoming email content
-class EmailContent(BaseModel):
-    subject: str
-    body: str
+# Define models to match your complex payload
+class ServiceItem(BaseModel):
+    title: str
+    details: str
 
-def format_email_body(html_body: str) -> str:
-    # Parse the HTML using BeautifulSoup
-    soup = BeautifulSoup(html_body, 'html.parser')
-    
-    # 1. Ensure all hyperlinks open in a new tab
-    for link in soup.find_all('a'):
-        link['target'] = '_blank'
-    
-    # 2. Format headings (h1, h2, h3)
-    for heading in soup.find_all(['h1', 'h2', 'h3']):
-        if heading.name == 'h1':
-            heading['style'] = 'font-size: 24px; color: #333; font-weight: bold; margin-bottom: 10px;'
-        elif heading.name == 'h2':
-            heading['style'] = 'font-size: 20px; color: #333; font-weight: bold; margin-bottom: 8px;'
-        elif heading.name == 'h3':
-            heading['style'] = 'font-size: 18px; color: #333; font-weight: bold; margin-bottom: 6px;'
-    
-    # 3. Standardize paragraph styling
-    for p in soup.find_all('p'):
-        p['style'] = 'font-size: 16px; color: #555; line-height: 1.5; margin: 10px 0;'
-    
-    # 4. Format lists (unordered and ordered)
-    for ul in soup.find_all('ul'):
-        ul['style'] = 'padding-left: 20px; margin: 10px 0; list-style-type: disc;'
-    for ol in soup.find_all('ol'):
-        ol['style'] = 'padding-left: 20px; margin: 10px 0; list-style-type: decimal;'
-    for li in soup.find_all('li'):
-        li['style'] = 'margin-bottom: 5px;'
-    
-    # 5. Format images for responsiveness
-    for img in soup.find_all('img'):
-        img['style'] = 'max-width: 100%; height: auto; display: block; margin: auto;'
-    
-    # 6. Optional: Format buttons (anchor tags with a specific class, e.g., "button")
-    for btn in soup.find_all('a', class_='button'):
-        btn['style'] = ('display: inline-block; padding: 12px 24px; font-size: 18px; '
-                        'color: #ffffff; background-color: #007bff; text-decoration: none; '
-                        'border-radius: 5px;')
-    
-    # Return the modified HTML as a string
-    return str(soup)
+class Services(BaseModel):
+    description: str
+    items: List[ServiceItem]
+
+class BodyContent(BaseModel):
+    introduction: str
+    overview: str
+    services: Services
+    conclusion: str
+    callToAction: str
+
+class Signature(BaseModel):
+    name: str
+    phone: str
+    title: str
+
+class ComplexEmailPayload(BaseModel):
+    to: str
+    greeting: str
+    body: BodyContent
+    closing: str
+    signature: Signature
+    website: str
 
 @app.post("/format-email")
-async def format_email(email: EmailContent):
+async def format_email(email: ComplexEmailPayload):
     try:
-        formatted_body = format_email_body(email.body)
-        return {"subject": email.subject, "body": formatted_body}
+        # Build an HTML string using the detailed payload data
+        html_body = f"""
+        <html>
+          <body>
+            <p>{email.greeting}</p>
+            <p>{email.body.introduction}</p>
+            <p>{email.body.overview}</p>
+            <p>{email.body.services.description}</p>
+            <ul>
+        """
+        for item in email.body.services.items:
+            html_body += f"<li><b>{item.title}</b>: {item.details}</li>"
+        html_body += f"""
+            </ul>
+            <p>{email.body.conclusion}</p>
+            <p>{email.body.callToAction}</p>
+            <p>{email.closing}</p>
+            <p>{email.signature.name} - {email.signature.title} - {email.signature.phone}</p>
+            <p>Visit our website: <a href="{email.website}" target="_blank">{email.website}</a></p>
+          </body>
+        </html>
+        """
+        # Here we return the "to" field as the subject; adjust if needed
+        return {"subject": email.to, "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
