@@ -50,25 +50,15 @@ async def format_email(email: ComplexEmailPayload):
               .container {{
                 max-width: 600px;
                 margin: auto;
-                background: #ffffff;
+                background: #fff;
                 padding: 20px;
                 border-radius: 8px;
-                box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
-              }}
-              h1, h2, h3 {{
-                color: #333;
+                box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
               }}
               p {{
                 font-size: 16px;
                 line-height: 1.5;
                 margin: 10px 0;
-              }}
-              ul {{
-                padding-left: 20px;
-                margin: 10px 0;
-              }}
-              li {{
-                margin-bottom: 5px;
               }}
               a {{
                 color: #007bff;
@@ -76,6 +66,12 @@ async def format_email(email: ComplexEmailPayload):
               }}
               a:hover {{
                 text-decoration: underline;
+              }}
+              ul {{
+                padding-left: 20px;
+              }}
+              li {{
+                margin-bottom: 5px;
               }}
             </style>
           </head>
@@ -95,7 +91,7 @@ async def format_email(email: ComplexEmailPayload):
               <p>{email.body.callToAction}</p>
               <p>{email.closing}</p>
               <p><strong>{email.signature.name}</strong> - {email.signature.title} - {email.signature.phone}</p>
-              <p>Visit our website: <a href="{email.website}" target="_blank">{email.website}</a></p>
+              <p><a href="{email.website}" target="_blank">Visit our website</a></p>
             </div>
           </body>
         </html>
