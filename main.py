@@ -6,16 +6,16 @@ from bs4 import BeautifulSoup
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Flexible Email Payload Model
+# Flexible Email Payload Model: All parts are optional for maximum flexibility.
 # ----------------------------------------------------------------
 
 class FlexibleEmailPayload(BaseModel):
-    subject: Optional[str] = None         # Optional subject
+    subject: Optional[str] = None         # Optional subject line
     greeting: Optional[str] = None        # e.g., "Dear Andrew,"
-    paragraphs: Optional[List[str]] = None    # e.g., ["Welcome to BBC...", "We can help your business grow..."]
-    bullet_points: Optional[List[str]] = None # e.g., ["Custom Design Solutions", "Digital Marketing", ...]
+    paragraphs: Optional[List[str]] = None    # A list of paragraphs that will be wrapped in <p> tags
+    bullet_points: Optional[List[str]] = None # A list of bullet points for unordered lists
     closing: Optional[str] = None             # e.g., "Best regards,"
-    signature: Optional[str] = None           # e.g., "Savvy Lorestani - CEO, Brain Bytes Creative - 123-456-7890"
+    signature: Optional[str] = None           # A signature text; if it has "\n", those will be converted to line breaks
     website: Optional[str] = None             # Plain URL only (e.g., "https://www.brainbytescreative.com")
 
 # ----------------------------------------------------------------
@@ -26,7 +26,7 @@ class FlexibleEmailPayload(BaseModel):
 async def format_email_flexible(email: FlexibleEmailPayload):
     """
     Builds a styled HTML email from a flexible payload.
-    All fields are optional except for the user's preference.
+    All fields are optional so users can create whatever email they want.
     """
     try:
         html_body = """
@@ -70,48 +70,48 @@ async def format_email_flexible(email: FlexibleEmailPayload):
   <body>
     <div class="container">
 """
-
-        # Greeting
+        # Add greeting if provided
         if email.greeting:
             html_body += f"<p>{email.greeting}</p>\n"
 
-        # Paragraphs
+        # Add paragraphs (each wrapped in <p> tags)
         if email.paragraphs:
             for para in email.paragraphs:
                 html_body += f"<p>{para}</p>\n"
 
-        # Bullet points
+        # Add bullet points as an unordered list if provided
         if email.bullet_points:
             html_body += "<ul>\n"
             for point in email.bullet_points:
                 html_body += f"  <li>{point}</li>\n"
             html_body += "</ul>\n"
 
-        # Closing
+        # Add closing if provided
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
 
-        # Signature
+        # Add signature if provided.
+        # If the signature contains newline characters, replace them with <br> tags.
         if email.signature:
-            html_body += f"<p>{email.signature}</p>\n"
+            formatted_signature = email.signature.replace("\n", "<br>")
+            html_body += f"<p>{formatted_signature}</p>\n"
 
-        # Website Link (assuming plain URL is given)
+        # Add website hyperlink if provided
         if email.website:
             html_body += f'<p><a href="{email.website}" target="_blank">Visit our website</a></p>\n'
 
-        # Finish HTML
+        # Finish the HTML document
         html_body += """
     </div>
   </body>
 </html>
 """
-
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
-# HTML-to-Text Endpoint
+# HTML-to-Text Endpoint (Optional Utility)
 # ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
@@ -124,7 +124,7 @@ async def html_to_text_endpoint(payload: HTMLPayload):
     """
     try:
         soup = BeautifulSoup(payload.html, "html.parser")
-        # Use a newline separator to preserve paragraphs
+        # Use newline as a separator to preserve paragraph breaks
         text_content = soup.get_text(separator="\n", strip=True)
         return {"text": text_content}
     except Exception as e:
