@@ -6,17 +6,20 @@ from bs4 import BeautifulSoup
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Flexible Email Payload Model: All parts are optional for maximum flexibility.
+# Flexible Email Payload Model (allows extra fields)
 # ----------------------------------------------------------------
 
 class FlexibleEmailPayload(BaseModel):
     subject: Optional[str] = None         # Optional subject line
     greeting: Optional[str] = None        # e.g., "Dear Andrew,"
-    paragraphs: Optional[List[str]] = None    # A list of paragraphs that will be wrapped in <p> tags
-    bullet_points: Optional[List[str]] = None # A list of bullet points for unordered lists
+    paragraphs: Optional[List[str]] = None    # List of paragraphs for the email body
+    bullet_points: Optional[List[str]] = None # List of bullet points to create a list
     closing: Optional[str] = None             # e.g., "Best regards,"
-    signature: Optional[str] = None           # A signature text; if it has "\n", those will be converted to line breaks
-    website: Optional[str] = None             # Plain URL only (e.g., "https://www.brainbytescreative.com")
+    signature: Optional[str] = None           # Signature text (can contain "\n" for line breaks)
+    website: Optional[str] = None             # Plain URL (e.g., "https://www.brainbytescreative.com")
+
+    class Config:
+        extra = 'allow'  # Allow extra keys from integrations (e.g., Monday.com)
 
 # ----------------------------------------------------------------
 # Flexible Email Formatting Endpoint
@@ -24,11 +27,19 @@ class FlexibleEmailPayload(BaseModel):
 
 @app.post("/format-email-flex")
 async def format_email_flexible(email: FlexibleEmailPayload):
-    """
-    Builds a styled HTML email from a flexible payload.
-    All fields are optional so users can create whatever email they want.
-    """
     try:
+        # Determine the URL to use for the hyperlink.
+        # If 'website' is provided, use it; otherwise, look through extra keys.
+        website_url = email.website
+        if not website_url:
+            # Look through all keys not defined in our model
+            for key, value in email.__dict__.items():
+                if key not in {"subject", "greeting", "paragraphs", "bullet_points", "closing", "signature", "website"}:
+                    if isinstance(value, str) and value.startswith("http"):
+                        website_url = value
+                        break
+
+        # Start building the HTML email with inline CSS for styling
         html_body = """
 <html>
   <head>
@@ -74,7 +85,7 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         if email.greeting:
             html_body += f"<p>{email.greeting}</p>\n"
 
-        # Add paragraphs (each wrapped in <p> tags)
+        # Add each paragraph (if provided)
         if email.paragraphs:
             for para in email.paragraphs:
                 html_body += f"<p>{para}</p>\n"
@@ -91,14 +102,14 @@ async def format_email_flexible(email: FlexibleEmailPayload):
             html_body += f"<p>{email.closing}</p>\n"
 
         # Add signature if provided.
-        # If the signature contains newline characters, replace them with <br> tags.
+        # Convert newline characters to <br> tags for multi-line signature formatting.
         if email.signature:
             formatted_signature = email.signature.replace("\n", "<br>")
             html_body += f"<p>{formatted_signature}</p>\n"
 
-        # Add website hyperlink if provided
-        if email.website:
-            html_body += f'<p><a href="{email.website}" target="_blank">Visit our website</a></p>\n'
+        # Add website hyperlink if a URL is determined
+        if website_url:
+            html_body += f'<p><a href="{website_url}" target="_blank">Visit our website</a></p>\n'
 
         # Finish the HTML document
         html_body += """
@@ -111,7 +122,7 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
-# HTML-to-Text Endpoint (Optional Utility)
+# HTML-to-Text Endpoint (Utility)
 # ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
@@ -124,7 +135,6 @@ async def html_to_text_endpoint(payload: HTMLPayload):
     """
     try:
         soup = BeautifulSoup(payload.html, "html.parser")
-        # Use newline as a separator to preserve paragraph breaks
         text_content = soup.get_text(separator="\n", strip=True)
         return {"text": text_content}
     except Exception as e:
