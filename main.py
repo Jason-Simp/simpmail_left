@@ -1,10 +1,13 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List
+from bs4 import BeautifulSoup
 
 app = FastAPI()
 
-# Define the Pydantic models that match your JSON structure
+# -------------------------------
+# Models for Complex Email Payload
+# -------------------------------
 
 class ServiceItem(BaseModel):
     title: str
@@ -34,10 +37,13 @@ class ComplexEmailPayload(BaseModel):
     signature: Signature
     website: str
 
+# -------------------------------
+# Email Formatting Endpoint
+# -------------------------------
+
 @app.post("/format-email")
 async def format_email(email: ComplexEmailPayload):
     try:
-        # Assemble the HTML email using inline CSS for styling
         html_body = f"""
 <html>
   <head>
@@ -97,7 +103,23 @@ async def format_email(email: ComplexEmailPayload):
   </body>
 </html>
 """
-        # Use the "to" field as the subject for simplicity (or adjust as needed)
         return {"subject": email.to, "body": html_body}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# -------------------------------
+# HTML-to-Text Endpoint
+# -------------------------------
+
+class HTMLPayload(BaseModel):
+    html: str
+
+@app.post("/html-to-text")
+async def html_to_text_endpoint(payload: HTMLPayload):
+    try:
+        soup = BeautifulSoup(payload.html, "html.parser")
+        # Using separator="\n" to preserve line breaks
+        text_content = soup.get_text(separator="\n", strip=True)
+        return {"text": text_content}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
