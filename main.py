@@ -6,17 +6,17 @@ from bs4 import BeautifulSoup
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Flexible Email Payload Model: All parts are optional for maximum flexibility.
+# Flexible Email Payload Model
 # ----------------------------------------------------------------
 
 class FlexibleEmailPayload(BaseModel):
-    subject: Optional[str] = None        # Optional email subject (can be used as a title)
-    greeting: Optional[str] = None         # E.g., "Dear Andrew,"
-    paragraphs: Optional[List[str]] = None # A list of paragraphs (free text) that will be each wrapped in <p> tags
-    bullet_points: Optional[List[str]] = None  # Optional list of bullet points for lists
-    closing: Optional[str] = None          # Optional closing remarks (e.g., "Best regards,")
-    signature: Optional[str] = None        # Optional signature text (e.g., "Savvy Lorestani - CEO, Brain Bytes Creative - 123-456-7890")
-    website: Optional[str] = None          # Optional website URL (the hyperlink will be labeled "Visit our website")
+    subject: Optional[str] = None         # Optional subject
+    greeting: Optional[str] = None        # e.g., "Dear Andrew,"
+    paragraphs: Optional[List[str]] = None    # e.g., ["Welcome to BBC...", "We can help your business grow..."]
+    bullet_points: Optional[List[str]] = None # e.g., ["Custom Design Solutions", "Digital Marketing", ...]
+    closing: Optional[str] = None             # e.g., "Best regards,"
+    signature: Optional[str] = None           # e.g., "Savvy Lorestani - CEO, Brain Bytes Creative - 123-456-7890"
+    website: Optional[str] = None             # Plain URL only (e.g., "https://www.brainbytescreative.com")
 
 # ----------------------------------------------------------------
 # Flexible Email Formatting Endpoint
@@ -24,8 +24,11 @@ class FlexibleEmailPayload(BaseModel):
 
 @app.post("/format-email-flex")
 async def format_email_flexible(email: FlexibleEmailPayload):
+    """
+    Builds a styled HTML email from a flexible payload.
+    All fields are optional except for the user's preference.
+    """
     try:
-        # Start building the HTML with inline CSS
         html_body = """
 <html>
   <head>
@@ -49,12 +52,11 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         line-height: 1.5;
         margin: 10px 0;
       }
-      ul {
-        padding-left: 20px;
+      ul, li {
+        font-size: 16px;
+        line-height: 1.5;
         margin: 10px 0;
-      }
-      li {
-        margin-bottom: 5px;
+        padding-left: 20px;
       }
       a {
         color: #007bff;
@@ -68,47 +70,48 @@ async def format_email_flexible(email: FlexibleEmailPayload):
   <body>
     <div class="container">
 """
-        # Add greeting if provided
+
+        # Greeting
         if email.greeting:
             html_body += f"<p>{email.greeting}</p>\n"
 
-        # Add each paragraph (if provided)
+        # Paragraphs
         if email.paragraphs:
             for para in email.paragraphs:
                 html_body += f"<p>{para}</p>\n"
 
-        # Add bullet points as an unordered list if provided
+        # Bullet points
         if email.bullet_points:
             html_body += "<ul>\n"
             for point in email.bullet_points:
                 html_body += f"  <li>{point}</li>\n"
             html_body += "</ul>\n"
 
-        # Add closing if provided
+        # Closing
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
 
-        # Add signature if provided
+        # Signature
         if email.signature:
             html_body += f"<p>{email.signature}</p>\n"
 
-        # Add website hyperlink if provided
+        # Website Link (assuming plain URL is given)
         if email.website:
             html_body += f'<p><a href="{email.website}" target="_blank">Visit our website</a></p>\n'
 
-        # Finish the HTML document
+        # Finish HTML
         html_body += """
     </div>
   </body>
 </html>
 """
-        # Return the result as a JSON with subject and body (HTML)
+
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
-# HTML-to-Text Endpoint (Optional Utility)
+# HTML-to-Text Endpoint
 # ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
@@ -116,9 +119,12 @@ class HTMLPayload(BaseModel):
 
 @app.post("/html-to-text")
 async def html_to_text_endpoint(payload: HTMLPayload):
+    """
+    Converts HTML content to plain text using BeautifulSoup.
+    """
     try:
         soup = BeautifulSoup(payload.html, "html.parser")
-        # Use a newline as a separator to preserve paragraph breaks
+        # Use a newline separator to preserve paragraphs
         text_content = soup.get_text(separator="\n", strip=True)
         return {"text": text_content}
     except Exception as e:
