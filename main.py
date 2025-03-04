@@ -6,20 +6,25 @@ from bs4 import BeautifulSoup
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Flexible Email Payload Model (allows extra fields)
+# Models for the Flexible Email Payload
 # ----------------------------------------------------------------
+
+class Hyperlink(BaseModel):
+    text: str   # Display text for the link (e.g., "Click for Details")
+    url: str    # Actual URL (e.g., "https://cezoom.com")
 
 class FlexibleEmailPayload(BaseModel):
     subject: Optional[str] = None         # Optional subject line
-    greeting: Optional[str] = None        # e.g., "Dear Andrew,"
-    paragraphs: Optional[List[str]] = None    # List of paragraphs for the email body
-    bullet_points: Optional[List[str]] = None # List of bullet points to create a list
-    closing: Optional[str] = None             # e.g., "Best regards,"
-    signature: Optional[str] = None           # Signature text (can contain "\n" for line breaks)
-    website: Optional[str] = None             # Plain URL (e.g., "https://www.brainbytescreative.com")
+    greeting: Optional[str] = None          # e.g., "Dear Andrew,"
+    paragraphs: Optional[List[str]] = None  # List of paragraphs to wrap in <p> tags
+    bullet_points: Optional[List[str]] = None  # List of bullet points for an unordered list
+    closing: Optional[str] = None           # e.g., "Best regards,"
+    signature: Optional[str] = None         # Signature text; "\n" will be converted to <br>
+    # Instead of a single website, we now allow multiple hyperlinks
+    hyperlinks: Optional[List[Hyperlink]] = None  
 
     class Config:
-        extra = 'allow'  # Allow extra keys from integrations (e.g., Monday.com)
+        extra = 'allow'  # Allow additional fields (if needed)
 
 # ----------------------------------------------------------------
 # Flexible Email Formatting Endpoint
@@ -27,19 +32,11 @@ class FlexibleEmailPayload(BaseModel):
 
 @app.post("/format-email-flex")
 async def format_email_flexible(email: FlexibleEmailPayload):
+    """
+    Builds a styled HTML email from a flexible payload.
+    This includes optional paragraphs, bullet points, and hyperlinks.
+    """
     try:
-        # Determine the URL to use for the hyperlink.
-        # If 'website' is provided, use it; otherwise, look through extra keys.
-        website_url = email.website
-        if not website_url:
-            # Look through all keys not defined in our model
-            for key, value in email.__dict__.items():
-                if key not in {"subject", "greeting", "paragraphs", "bullet_points", "closing", "signature", "website"}:
-                    if isinstance(value, str) and value.startswith("http"):
-                        website_url = value
-                        break
-
-        # Start building the HTML email with inline CSS for styling
         html_body = """
 <html>
   <head>
@@ -85,12 +82,12 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         if email.greeting:
             html_body += f"<p>{email.greeting}</p>\n"
 
-        # Add each paragraph (if provided)
+        # Add paragraphs
         if email.paragraphs:
             for para in email.paragraphs:
                 html_body += f"<p>{para}</p>\n"
 
-        # Add bullet points as an unordered list if provided
+        # Add bullet points as a list
         if email.bullet_points:
             html_body += "<ul>\n"
             for point in email.bullet_points:
@@ -101,17 +98,16 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
 
-        # Add signature if provided.
-        # Convert newline characters to <br> tags for multi-line signature formatting.
+        # Add signature if provided (convert newlines to <br>)
         if email.signature:
             formatted_signature = email.signature.replace("\n", "<br>")
             html_body += f"<p>{formatted_signature}</p>\n"
 
-        # Add website hyperlink if a URL is determined
-        if website_url:
-            html_body += f'<p><a href="{website_url}" target="_blank">Visit our website</a></p>\n'
+        # Add hyperlinks if provided
+        if email.hyperlinks:
+            for link in email.hyperlinks:
+                html_body += f'<p><a href="{link.url}" target="_blank">{link.text}</a></p>\n'
 
-        # Finish the HTML document
         html_body += """
     </div>
   </body>
@@ -122,7 +118,7 @@ async def format_email_flexible(email: FlexibleEmailPayload):
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
-# HTML-to-Text Endpoint (Utility)
+# HTML-to-Text Endpoint (Optional Utility)
 # ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
