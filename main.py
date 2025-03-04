@@ -1,115 +1,115 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from typing import List
+from typing import List, Optional
 from bs4 import BeautifulSoup
 
 app = FastAPI()
 
-# -------------------------------
-# Models for Complex Email Payload
-# -------------------------------
+# ----------------------------------------------------------------
+# Flexible Email Payload Model: All parts are optional for maximum flexibility.
+# ----------------------------------------------------------------
 
-class ServiceItem(BaseModel):
-    title: str
-    details: str
+class FlexibleEmailPayload(BaseModel):
+    subject: Optional[str] = None        # Optional email subject (can be used as a title)
+    greeting: Optional[str] = None         # E.g., "Dear Andrew,"
+    paragraphs: Optional[List[str]] = None # A list of paragraphs (free text) that will be each wrapped in <p> tags
+    bullet_points: Optional[List[str]] = None  # Optional list of bullet points for lists
+    closing: Optional[str] = None          # Optional closing remarks (e.g., "Best regards,")
+    signature: Optional[str] = None        # Optional signature text (e.g., "Savvy Lorestani - CEO, Brain Bytes Creative - 123-456-7890")
+    website: Optional[str] = None          # Optional website URL (the hyperlink will be labeled "Visit our website")
 
-class Services(BaseModel):
-    description: str
-    items: List[ServiceItem]
+# ----------------------------------------------------------------
+# Flexible Email Formatting Endpoint
+# ----------------------------------------------------------------
 
-class BodyContent(BaseModel):
-    introduction: str
-    overview: str
-    services: Services
-    conclusion: str
-    callToAction: str
-
-class Signature(BaseModel):
-    name: str
-    phone: str
-    title: str
-
-class ComplexEmailPayload(BaseModel):
-    to: str
-    greeting: str
-    body: BodyContent
-    closing: str
-    signature: Signature
-    website: str
-
-# -------------------------------
-# Email Formatting Endpoint
-# -------------------------------
-
-@app.post("/format-email")
-async def format_email(email: ComplexEmailPayload):
+@app.post("/format-email-flex")
+async def format_email_flexible(email: FlexibleEmailPayload):
     try:
-        html_body = f"""
+        # Start building the HTML with inline CSS
+        html_body = """
 <html>
   <head>
     <style>
-      body {{
+      body {
         font-family: Arial, sans-serif;
         background-color: #f4f4f4;
         padding: 20px;
         color: #333;
-      }}
-      .container {{
+      }
+      .container {
         max-width: 600px;
         margin: auto;
         background: #fff;
         padding: 20px;
         border-radius: 8px;
         box-shadow: 0 0 10px rgba(0,0,0,0.1);
-      }}
-      p {{
+      }
+      p {
         font-size: 16px;
         line-height: 1.5;
         margin: 10px 0;
-      }}
-      ul {{
+      }
+      ul {
         padding-left: 20px;
         margin: 10px 0;
-      }}
-      li {{
+      }
+      li {
         margin-bottom: 5px;
-      }}
-      a {{
+      }
+      a {
         color: #007bff;
         text-decoration: none;
-      }}
-      a:hover {{
+      }
+      a:hover {
         text-decoration: underline;
-      }}
+      }
     </style>
   </head>
   <body>
     <div class="container">
-      <p>{email.greeting}</p>
-      <p>{email.body.introduction}</p>
-      <p>{email.body.overview}</p>
-      <p><strong>{email.body.services.description}</strong></p>
-      <ul>
 """
-        for item in email.body.services.items:
-            html_body += f"        <li><strong>{item.title}</strong>: {item.details}</li>\n"
-        html_body += f"""      </ul>
-      <p>{email.body.conclusion}</p>
-      <p>{email.body.callToAction}</p>
-      <p>{email.closing}</p>
-      <p><strong>{email.signature.name}</strong> - {email.signature.title} - {email.signature.phone}</p>
-      <p><a href="{email.website}" target="_blank">Visit our website</a></p>
+        # Add greeting if provided
+        if email.greeting:
+            html_body += f"<p>{email.greeting}</p>\n"
+
+        # Add each paragraph (if provided)
+        if email.paragraphs:
+            for para in email.paragraphs:
+                html_body += f"<p>{para}</p>\n"
+
+        # Add bullet points as an unordered list if provided
+        if email.bullet_points:
+            html_body += "<ul>\n"
+            for point in email.bullet_points:
+                html_body += f"  <li>{point}</li>\n"
+            html_body += "</ul>\n"
+
+        # Add closing if provided
+        if email.closing:
+            html_body += f"<p>{email.closing}</p>\n"
+
+        # Add signature if provided
+        if email.signature:
+            html_body += f"<p>{email.signature}</p>\n"
+
+        # Add website hyperlink if provided
+        if email.website:
+            html_body += f'<p><a href="{email.website}" target="_blank">Visit our website</a></p>\n'
+
+        # Finish the HTML document
+        html_body += """
     </div>
   </body>
 </html>
 """
-        return {"subject": email.to, "body": html_body}
+        # Return the result as a JSON with subject and body (HTML)
+        return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# -------------------------------
-# HTML-to-Text Endpoint
-# -------------------------------
+# ----------------------------------------------------------------
+# HTML-to-Text Endpoint (Optional Utility)
+# ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
     html: str
@@ -118,7 +118,7 @@ class HTMLPayload(BaseModel):
 async def html_to_text_endpoint(payload: HTMLPayload):
     try:
         soup = BeautifulSoup(payload.html, "html.parser")
-        # Using separator="\n" to preserve line breaks
+        # Use a newline as a separator to preserve paragraph breaks
         text_content = soup.get_text(separator="\n", strip=True)
         return {"text": text_content}
     except Exception as e:
