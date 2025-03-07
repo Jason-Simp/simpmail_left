@@ -1,40 +1,28 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
-from bs4 import BeautifulSoup
-
 app = FastAPI()
 
-# ----------------------------------------------------------------
-# Models for the Flexible Email Payload
-# ----------------------------------------------------------------
+# Define a model for each section of the email
+class EmailSection(BaseModel):
+    type: str  # e.g., "greeting", "paragraph", "bullet_points", "hyperlinks"
+    content: Optional[str] = None   # For types that require a text value (greeting, paragraph)
+    items: Optional[List[str]] = None  # For bullet points or hyperlinks
 
-class Hyperlink(BaseModel):
-    text: str   # Display text for the link (e.g., "Click for Details")
-    url: str    # Actual URL (e.g., "https://cezoom.com")
+# Define the payload for the dynamic email formatting endpoint
+class DynamicEmailPayload(BaseModel):
+    subject: Optional[str] = None
+    content: List[EmailSection]
+    closing: Optional[str] = None
+    signature: Optional[str] = None
 
-class FlexibleEmailPayload(BaseModel):
-    subject: Optional[str] = None         # Optional subject line
-    greeting: Optional[str] = None          # e.g., "Dear Andrew,"
-    paragraphs: Optional[List[str]] = None  # List of paragraphs to wrap in <p> tags
-    bullet_points: Optional[List[str]] = None  # List of bullet points for an unordered list
-    closing: Optional[str] = None           # e.g., "Best regards,"
-    signature: Optional[str] = None         # Signature text; "\n" will be converted to <br>
-    # Instead of a single website, we now allow multiple hyperlinks
-    hyperlinks: Optional[List[Hyperlink]] = None  
-
-    class Config:
-        extra = 'allow'  # Allow additional fields (if needed)
-
-# ----------------------------------------------------------------
-# Flexible Email Formatting Endpoint
-# ----------------------------------------------------------------
-
-@app.post("/format-email-flex")
-async def format_email_flexible(email: FlexibleEmailPayload):
+@app.post("/format-email-dynamic")
+async def format_email_dynamic(email: DynamicEmailPayload):
     """
-    Builds a styled HTML email from a flexible payload.
-    This includes optional paragraphs, bullet points, and hyperlinks.
+    Build a styled HTML email using a dynamic, ordered content list.
+    Each section in the content array is rendered in order, allowing users
+    to decide where each piece (e.g., bullet list, hyperlink) appears.
+    For hyperlink sections, each item should be in the format "Display Text|URL".
     """
     try:
         html_body = """
@@ -78,36 +66,43 @@ async def format_email_flexible(email: FlexibleEmailPayload):
   <body>
     <div class="container">
 """
-        # Add greeting if provided
-        if email.greeting:
-            html_body += f"<p>{email.greeting}</p>\n"
-
-        # Add paragraphs
-        if email.paragraphs:
-            for para in email.paragraphs:
-                html_body += f"<p>{para}</p>\n"
-
-        # Add bullet points as a list
-        if email.bullet_points:
-            html_body += "<ul>\n"
-            for point in email.bullet_points:
-                html_body += f"  <li>{point}</li>\n"
-            html_body += "</ul>\n"
-
-        # Add closing if provided
+        # Iterate through the ordered content list
+        for section in email.content:
+            if section.type.lower() == "greeting":
+                if section.content:
+                    html_body += f"<p>{section.content}</p>\n"
+            elif section.type.lower() == "paragraph":
+                if section.content:
+                    html_body += f"<p>{section.content}</p>\n"
+            elif section.type.lower() == "bullet_points":
+                if section.items:
+                    html_body += "<ul>\n"
+                    for item in section.items:
+                        html_body += f"  <li>{item}</li>\n"
+                    html_body += "</ul>\n"
+            elif section.type.lower() == "hyperlinks":
+                if section.items:
+                    for link in section.items:
+                        # Expecting each item as "Display Text|URL"
+                        parts = link.split("|")
+                        if len(parts) == 2:
+                            display_text = parts[0].strip()
+                            url = parts[1].strip()
+                            html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
+                        else:
+                            # If not in proper format, just output as paragraph.
+                            html_body += f"<p>{link}</p>\n"
+            else:
+                # For any unrecognized type, default to a paragraph.
+                if section.content:
+                    html_body += f"<p>{section.content}</p>\n"
+        # Append closing and signature if provided
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
-
-        # Add signature if provided (convert newlines to <br>)
         if email.signature:
+            # Replace newline characters with <br> for multi-line signature formatting.
             formatted_signature = email.signature.replace("\n", "<br>")
             html_body += f"<p>{formatted_signature}</p>\n"
-
-        # Add hyperlinks if provided
-        if email.hyperlinks:
-            for link in email.hyperlinks:
-                html_body += f'<p><a href="{link.url}" target="_blank">{link.text}</a></p>\n'
-
         html_body += """
     </div>
   </body>
@@ -129,6 +124,7 @@ async def html_to_text_endpoint(payload: HTMLPayload):
     """
     Converts HTML content to plain text using BeautifulSoup.
     """
+    from bs4 import BeautifulSoup
     try:
         soup = BeautifulSoup(payload.html, "html.parser")
         text_content = soup.get_text(separator="\n", strip=True)
