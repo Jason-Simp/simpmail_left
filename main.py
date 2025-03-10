@@ -7,69 +7,10 @@ import re
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Models for Dynamic Email Content
+# Master Email Template (Approved Correct Email)
 # ----------------------------------------------------------------
 
-class EmailSection(BaseModel):
-    type: str  # e.g., "greeting", "paragraph", "bullet_points", "hyperlinks"
-    content: Optional[str] = None   # For text sections (greeting, paragraph)
-    items: Optional[List[str]] = None  # For bullet points or hyperlinks
-
-class DynamicEmailPayload(BaseModel):
-    subject: Optional[str] = None
-    content: List[EmailSection]
-    closing: Optional[str] = None
-    signature: Optional[str] = None
-
-# ----------------------------------------------------------------
-# Validation Function: Check for key elements in the generated email HTML
-# ----------------------------------------------------------------
-
-def validate_email_structure(html: str, min_paragraphs: int = 3) -> (bool, str):
-    """
-    Checks that the HTML email has:
-      - At least one <p> that starts with "Dear" (greeting)
-      - At least min_paragraphs <p> elements overall
-      - At least one hyperlink (<a> tag)
-      - At least one <p> that contains a common closing phrase
-      - At least one <p> that appears to be a multi-line signature (or contains a phone number)
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    paragraphs = soup.find_all("p")
-    
-    # Check greeting: look for a <p> that starts with "Dear"
-    greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
-    if not greeting_found:
-        return False, "Missing greeting."
-    
-    # Check for enough paragraphs
-    if len(paragraphs) < min_paragraphs:
-        return False, "Not enough paragraphs."
-    
-    # Check for hyperlink presence
-    if not soup.find_all("a"):
-        return False, "Missing hyperlink."
-    
-    # Check for closing: common phrases
-    closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
-    closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
-    if not closing_found:
-        return False, "Missing closing."
-    
-    # Check for signature: look for a <p> that either contains <br> tags or a phone number pattern
-    signature_found = False
-    for p in paragraphs:
-        text = p.get_text()
-        if p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", text):
-            signature_found = True
-            break
-    if not signature_found:
-        return False, "Missing signature."
-    
-    return True, "Email structure is valid."
-
-# Pre-approved fallback email template
-approved_email_template = """
+MASTER_EMAIL_HTML = """
 <html>
   <head>
     <style>
@@ -114,17 +55,114 @@ approved_email_template = """
 """
 
 # ----------------------------------------------------------------
+# Validation Function: Checks if the generated email has key elements.
+# ----------------------------------------------------------------
+
+def validate_email_structure(html: str, min_paragraphs: int = 3) -> (bool, str):
+    soup = BeautifulSoup(html, "html.parser")
+    paragraphs = soup.find_all("p")
+    
+    # Check for greeting: Look for a paragraph starting with "Dear"
+    greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
+    if not greeting_found:
+        return False, "Missing greeting."
+    
+    # Check for minimum paragraphs
+    if len(paragraphs) < min_paragraphs:
+        return False, "Not enough paragraphs."
+    
+    # Check for at least one hyperlink
+    if not soup.find_all("a"):
+        return False, "Missing hyperlink."
+    
+    # Check for closing phrases
+    closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
+    closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
+    if not closing_found:
+        return False, "Missing closing."
+    
+    # Check for signature: Look for a paragraph that either contains <br> tags or a phone number pattern
+    signature_found = False
+    for p in paragraphs:
+        if p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()):
+            signature_found = True
+            break
+    if not signature_found:
+        return False, "Missing signature."
+    
+    return True, "Email structure is valid."
+
+# ----------------------------------------------------------------
+# Correction Function: Merges missing parts from the master email.
+# ----------------------------------------------------------------
+
+def correct_email(generated_html: str, master_html: str) -> str:
+    gen_soup = BeautifulSoup(generated_html, "html.parser")
+    master_soup = BeautifulSoup(master_html, "html.parser")
+    
+    container = gen_soup.find("div", class_="container")
+    if not container:
+        return master_html  # Fallback entirely if container is missing
+    
+    # Check and insert greeting if missing
+    if not any(p.get_text().strip().startswith("Dear") for p in gen_soup.find_all("p")):
+        master_greeting = master_soup.find(lambda tag: tag.name == "p" and tag.get_text().strip().startswith("Dear"))
+        if master_greeting:
+            container.insert(0, master_greeting)
+    
+    # Check for minimum paragraphs; if missing, append additional ones from master
+    paragraphs = gen_soup.find_all("p")
+    if len(paragraphs) < 3:
+        master_paragraphs = master_soup.find_all("p")
+        for p in master_paragraphs[1:]:
+            container.append(p)
+    
+    # Check for hyperlink presence
+    if not gen_soup.find_all("a"):
+        master_link = master_soup.find("a")
+        if master_link:
+            container.append(master_link)
+    
+    # Check for closing and signature
+    closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
+    if not any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs):
+        master_closing = master_soup.find(lambda tag: tag.name == "p" and any(phrase in tag.get_text() for phrase in closing_phrases))
+        if master_closing:
+            container.append(master_closing)
+    
+    signature_found = False
+    for p in paragraphs:
+        if p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()):
+            signature_found = True
+            break
+    if not signature_found:
+        master_signature = master_soup.find_all("p")[-1]
+        if master_signature:
+            container.append(master_signature)
+    
+    return str(gen_soup)
+
+# ----------------------------------------------------------------
+# Models for Dynamic Email Content
+# ----------------------------------------------------------------
+
+class EmailSection(BaseModel):
+    type: str  # "greeting", "paragraph", "bullet_points", "hyperlinks"
+    content: Optional[str] = None   # For text sections like greeting or paragraph
+    items: Optional[List[str]] = None  # For bullet lists or hyperlink lists
+
+class DynamicEmailPayload(BaseModel):
+    subject: Optional[str] = None
+    content: List[EmailSection]
+    closing: Optional[str] = None
+    signature: Optional[str] = None
+
+# ----------------------------------------------------------------
 # Dynamic Email Formatting Endpoint
 # ----------------------------------------------------------------
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
-    """
-    Builds a styled HTML email from a dynamic, ordered content list.
-    Users specify the order via a list of content sections, where each section 
-    can be of type "greeting", "paragraph", "bullet_points", or "hyperlinks".
-    For hyperlinks, each item should be in the format "Display Text|URL".
-    """
     try:
         html_body = """
 <html>
@@ -189,7 +227,6 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                     else:
                         html_body += f"<p>{link}</p>\n"
             else:
-                # Unrecognized section type defaults to paragraph
                 if section.content:
                     html_body += f"<p>{section.content}</p>\n"
         # Append closing and signature if provided
@@ -203,11 +240,10 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   </body>
 </html>
 """
-        # Validate the generated email structure
+        # Validate the email structure
         valid, validation_message = validate_email_structure(html_body)
         if not valid:
-            # If the email is not valid, use the approved template as fallback.
-            html_body = approved_email_template
+            html_body = MASTER_EMAIL_HTML
 
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
