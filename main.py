@@ -66,23 +66,15 @@ def count_sentences(html: str) -> int:
     return len(sentences)
 
 def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
-    """
-    Validates that the generated HTML email has:
-      - A greeting (a paragraph starting with "Dear")
-      - At least min_sentences in total
-      - At least one hyperlink (<a> tag)
-      - A closing phrase (e.g., "Cheers", "Best regards", "Sincerely")
-      - A signature (detected via <br> tags or a phone number pattern)
-    """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Greeting check: Look for a paragraph starting with "Dear"
+    # Check for greeting: a paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Check for minimum sentences in the entire text
+    # Check for minimum sentences
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
@@ -91,13 +83,13 @@ def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
     if not soup.find_all("a"):
         return False, "Missing hyperlink."
     
-    # Check for closing: look for common closing phrases
+    # Check for closing phrases
     closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
     closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for <br> tags or a phone number
+    # Check for signature: Look for a <br> tag or phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -120,17 +112,11 @@ class DynamicEmailPayload(BaseModel):
     signature: Optional[str] = None
 
 # ----------------------------------------------------------------
-# Dynamic Email Formatting Endpoint
+# Dynamic Email Formatting Endpoint with Validation and Fallback
 # ----------------------------------------------------------------
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
-    """
-    Builds a styled HTML email from an ordered list of content sections.
-    Users define each section with a type (e.g., greeting, paragraph, bullet_points, hyperlinks).
-    For hyperlinks, each item should be in the format "Display Text|URL".
-    If the generated email doesn't meet validation criteria, it falls back to the master template.
-    """
     try:
         html_body = """
 <html>
@@ -173,7 +159,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   <body>
     <div class="container">
 """
-        # Process each section in the ordered content list
+        # Process each section in order
         for section in email.content:
             section_type = section.type.lower()
             if section_type == "greeting" and section.content:
@@ -191,7 +177,9 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                     if len(parts) == 2:
                         display_text = parts[0].strip()
                         url = parts[1].strip()
-                        html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
+                        # Only add the link if both display text and URL are non-empty
+                        if display_text and url:
+                            html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
                     else:
                         html_body += f"<p>{link}</p>\n"
             else:
@@ -210,8 +198,9 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         # Validate the generated email structure
         valid, validation_message = validate_email_structure(html_body)
         if not valid:
-            # Fallback to master template if validation fails
+            # If validation fails, log the validation_message and use the master template as fallback.
             html_body = MASTER_EMAIL_HTML
+
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
