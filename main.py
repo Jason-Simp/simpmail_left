@@ -55,7 +55,7 @@ MASTER_EMAIL_HTML = """
 """
 
 # ----------------------------------------------------------------
-# Utility Functions
+# Utility Functions for Validation
 # ----------------------------------------------------------------
 
 def count_sentences(html: str) -> int:
@@ -66,55 +66,48 @@ def count_sentences(html: str) -> int:
     return len(sentences)
 
 def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
-    """
-    Validate that the generated HTML email has:
-      - A greeting (a paragraph starting with "Dear")
-      - At least min_sentences overall
-      - At least one hyperlink (<a> tag)
-      - A closing phrase (e.g., "Cheers", "Best regards", "Sincerely")
-      - A signature (detected via <br> tags or phone number)
-    """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Greeting: a paragraph starting with "Dear"
-    greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
+    # Check for greeting: look for a paragraph starting with "Dear"
+    greeting_found = any(p.get_text().strip().lower().startswith("dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Sentence count
+    # Check sentence count
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
     
-    # Hyperlink check
+    # Check for at least one hyperlink
     if not soup.find_all("a"):
         return False, "Missing hyperlink."
     
-    # Closing: look for common phrases
-    closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
-    closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
+    # Check for closing phrases
+    closing_phrases = ["cheers", "best regards", "sincerely", "yours truly", "regards"]
+    closing_found = any(any(phrase in p.get_text().lower() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
         return False, "Missing closing."
     
-    # Signature: look for <br> or phone number
+    # Check for signature: detect a <br> tag or phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
     
     return True, "Email structure is valid."
 
+# ----------------------------------------------------------------
+# Plain Text Email Parser
+# ----------------------------------------------------------------
+
 def parse_plain_text_email(text: str) -> dict:
     """
     Converts a plain text email into a dynamic payload dictionary.
-    Assumptions:
-      - Lines starting with "Dear" are the greeting.
-      - Lines starting with "- " are bullet points.
-      - Lines starting with "Hyperlink:" indicate a hyperlink in the format "Hyperlink: Display Text|URL".
-      - Lines starting with "Closing:" define the closing.
-      - Lines starting with "Signature:" mark the beginning of the signature.
-      - All other lines are paragraphs.
-    Since there's no subject in your plain text, the subject field remains empty.
+    Uses heuristics:
+      - First line starting with "Dear" is the greeting.
+      - First line containing "http" or "www." is the hyperlink.
+      - If a line contains common closing words, it is the closing and the rest is signature.
+      - All other lines are treated as paragraphs.
     """
     lines = text.splitlines()
     content = []
@@ -123,32 +116,46 @@ def parse_plain_text_email(text: str) -> dict:
     subject = ""  # No subject provided
     
     in_signature = False
-    for line in lines:
+    hyperlink_line = None
+    
+    # Define common closing words (lowercase)
+    closing_words = ["cheers", "best regards", "sincerely", "regards", "yours truly"]
+    
+    for i, line in enumerate(lines):
         line = line.strip()
         if not line:
             continue
-        # Check for signature marker
-        if line.lower().startswith("signature:"):
-            in_signature = True
-            signature_lines.append(line.split(":", 1)[1].strip())
+        # Check if this line is a greeting (starts with "Dear")
+        if not content and line.lower().startswith("dear"):
+            content.append({"type": "greeting", "content": line})
             continue
+        
+        # Check if the line contains a hyperlink and we haven't captured one yet.
+        if hyperlink_line is None and ("http" in line or "www." in line):
+            hyperlink_line = line  # We'll treat the entire line as a hyperlink.
+            continue
+        
+        # Check for closing: if the line contains any closing word.
+        if any(word in line.lower() for word in closing_words):
+            closing = line
+            # Assume all subsequent lines are signature.
+            in_signature = True
+            continue
+        
         if in_signature:
             signature_lines.append(line)
-            continue
-        if line.lower().startswith("closing:"):
-            closing = line.split(":", 1)[1].strip()
-        elif line.lower().startswith("hyperlink:"):
-            link_data = line.split(":", 1)[1].strip()
-            content.append({"type": "hyperlinks", "items": [link_data]})
-        elif line.startswith("- "):
-            if content and content[-1]["type"] == "bullet_points":
-                content[-1]["items"].append(line[2:].strip())
-            else:
-                content.append({"type": "bullet_points", "items": [line[2:].strip()]})
-        elif line.startswith("Dear"):
-            content.append({"type": "greeting", "content": line})
         else:
+            # Otherwise, treat as paragraph.
             content.append({"type": "paragraph", "content": line})
+    
+    # If a hyperlink was found, add it as a hyperlinks section.
+    if hyperlink_line:
+        # If the hyperlink line is not in "Display Text|URL" format, assume the URL is the line.
+        if "|" not in hyperlink_line:
+            hyperlink_item = f"Click Here|{hyperlink_line}"
+        else:
+            hyperlink_item = hyperlink_line
+        content.append({"type": "hyperlinks", "items": [hyperlink_item]})
     
     payload = {
         "subject": subject,
@@ -268,14 +275,9 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 
 @app.post("/format-email-plaintext")
 async def format_email_plaintext(email_text: str = Body(..., media_type="text/plain")):
-    """
-    Accepts a plain text email, converts it into a dynamic payload using our parser,
-    and then formats it as a styled HTML email using the same logic as the dynamic endpoint.
-    """
     try:
-        # Convert plain text to structured payload (dict)
         payload = parse_plain_text_email(email_text)
-        # Build the HTML email using similar logic as in the JSON endpoint
+        # Reuse the dynamic formatting logic with the payload from plain text
         html_body = """
 <html>
   <head>
