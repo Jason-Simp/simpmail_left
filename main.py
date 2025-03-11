@@ -55,7 +55,7 @@ MASTER_EMAIL_HTML = """
 """
 
 # ----------------------------------------------------------------
-# Utility Functions for Validation (using sentence count)
+# Utility Functions
 # ----------------------------------------------------------------
 
 def count_sentences(html: str) -> int:
@@ -66,67 +66,68 @@ def count_sentences(html: str) -> int:
     return len(sentences)
 
 def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
+    """
+    Validate that the generated HTML email has:
+      - A greeting (a paragraph starting with "Dear")
+      - At least min_sentences overall
+      - At least one hyperlink (<a> tag)
+      - A closing phrase (e.g., "Cheers", "Best regards", "Sincerely")
+      - A signature (detected via <br> tags or phone number)
+    """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Check for greeting: a paragraph starting with "Dear"
+    # Greeting: a paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Check for minimum sentences
+    # Sentence count
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
     
-    # Check for at least one hyperlink (<a> tag)
+    # Hyperlink check
     if not soup.find_all("a"):
         return False, "Missing hyperlink."
     
-    # Check for closing phrases
+    # Closing: look for common phrases
     closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
     closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for <br> tag or phone number pattern
+    # Signature: look for <br> or phone number
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
     
     return True, "Email structure is valid."
 
-# ----------------------------------------------------------------
-# Plain Text Email Parsing Function
-# ----------------------------------------------------------------
-
 def parse_plain_text_email(text: str) -> dict:
     """
     Converts a plain text email into a dynamic payload dictionary.
-    This simple parser assumes:
-      - A line starting with "Dear" is the greeting.
+    Assumptions:
+      - Lines starting with "Dear" are the greeting.
       - Lines starting with "- " are bullet points.
-      - A line starting with "Hyperlink:" is a hyperlink line in the format "Hyperlink: Display Text|URL".
-      - A line starting with "Closing:" is the closing.
-      - A line starting with "Signature:" marks the beginning of the signature.
-      - All other lines are considered paragraphs.
+      - Lines starting with "Hyperlink:" indicate a hyperlink in the format "Hyperlink: Display Text|URL".
+      - Lines starting with "Closing:" define the closing.
+      - Lines starting with "Signature:" mark the beginning of the signature.
+      - All other lines are paragraphs.
+    Since there's no subject in your plain text, the subject field remains empty.
     """
     lines = text.splitlines()
     content = []
     closing = None
     signature_lines = []
-    subject = ""
+    subject = ""  # No subject provided
     
     in_signature = False
     for line in lines:
         line = line.strip()
         if not line:
             continue
-        # Assume first non-empty line might be the subject if it starts with "Subject:"
-        if line.lower().startswith("subject:"):
-            subject = line.split(":", 1)[1].strip()
-            continue
-        # Check if we hit the signature block
+        # Check for signature marker
         if line.lower().startswith("signature:"):
             in_signature = True
             signature_lines.append(line.split(":", 1)[1].strip())
@@ -137,11 +138,9 @@ def parse_plain_text_email(text: str) -> dict:
         if line.lower().startswith("closing:"):
             closing = line.split(":", 1)[1].strip()
         elif line.lower().startswith("hyperlink:"):
-            # Expected format: "Hyperlink: Display Text|URL"
             link_data = line.split(":", 1)[1].strip()
             content.append({"type": "hyperlinks", "items": [link_data]})
         elif line.startswith("- "):
-            # Bullet point: if last section is bullet_points, append; else, create new bullet_points section.
             if content and content[-1]["type"] == "bullet_points":
                 content[-1]["items"].append(line[2:].strip())
             else:
@@ -160,11 +159,11 @@ def parse_plain_text_email(text: str) -> dict:
     return payload
 
 # ----------------------------------------------------------------
-# Dynamic Email Formatting Endpoint (JSON Input)
+# Models for Dynamic Email Content (JSON Endpoint)
 # ----------------------------------------------------------------
 
 class EmailSection(BaseModel):
-    type: str  # "greeting", "paragraph", "bullet_points", "hyperlinks"
+    type: str  # e.g., "greeting", "paragraph", "bullet_points", "hyperlinks"
     content: Optional[str] = None
     items: Optional[List[str]] = None
 
@@ -173,6 +172,10 @@ class DynamicEmailPayload(BaseModel):
     content: List[EmailSection]
     closing: Optional[str] = None
     signature: Optional[str] = None
+
+# ----------------------------------------------------------------
+# Dynamic Email Formatting Endpoint (JSON)
+# ----------------------------------------------------------------
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
@@ -266,16 +269,13 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 @app.post("/format-email-plaintext")
 async def format_email_plaintext(email_text: str = Body(..., media_type="text/plain")):
     """
-    Accepts a plain text email, converts it into the dynamic JSON format,
-    then processes it into formatted HTML using the dynamic endpoint logic.
+    Accepts a plain text email, converts it into a dynamic payload using our parser,
+    and then formats it as a styled HTML email using the same logic as the dynamic endpoint.
     """
     try:
+        # Convert plain text to structured payload (dict)
         payload = parse_plain_text_email(email_text)
-        # Now, reuse the dynamic formatting logic by constructing a DynamicEmailPayload object
-        # Note: Our parse_plain_text_email returns a dict that fits DynamicEmailPayload structure.
-        # We then call our formatting code (simulating the dynamic endpoint).
-        
-        # Build the HTML email using similar logic as in /format-email-dynamic:
+        # Build the HTML email using similar logic as in the JSON endpoint
         html_body = """
 <html>
   <head>
@@ -354,7 +354,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
         valid, msg = validate_email_structure(html_body)
         if not valid:
             html_body = MASTER_EMAIL_HTML
-        return {"subject": payload["subject"] or "", "body": html_body}
+        return {"subject": payload.get("subject", ""), "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
