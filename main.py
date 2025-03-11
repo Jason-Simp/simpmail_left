@@ -7,7 +7,7 @@ import re
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Master Email Template (Approved Correct Email)
+# Master Email Template (Fallback if generated email is insufficient)
 # ----------------------------------------------------------------
 
 MASTER_EMAIL_HTML = """
@@ -55,100 +55,62 @@ MASTER_EMAIL_HTML = """
 """
 
 # ----------------------------------------------------------------
-# Validation Function: Checks if the generated email has key elements.
+# Utility Functions for Validation
 # ----------------------------------------------------------------
 
-def validate_email_structure(html: str, min_paragraphs: int = 3) -> (bool, str):
+def count_sentences(html: str) -> int:
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup.get_text(separator=" ")
+    sentences = re.split(r'[.!?]+', text)
+    sentences = [s for s in sentences if s.strip()]
+    return len(sentences)
+
+def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
+    """
+    Validates that the generated HTML email has:
+      - A greeting (a paragraph starting with "Dear")
+      - At least min_sentences in total
+      - At least one hyperlink (<a> tag)
+      - A closing phrase (e.g., "Cheers", "Best regards", "Sincerely")
+      - A signature (detected via <br> tags or a phone number pattern)
+    """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Check for greeting: Look for a paragraph starting with "Dear"
+    # Greeting check: Look for a paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().startswith("Dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Check for minimum paragraphs
-    if len(paragraphs) < min_paragraphs:
-        return False, "Not enough paragraphs."
+    # Check for minimum sentences in the entire text
+    sentence_count = count_sentences(html)
+    if sentence_count < min_sentences:
+        return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
     
     # Check for at least one hyperlink
     if not soup.find_all("a"):
         return False, "Missing hyperlink."
     
-    # Check for closing phrases
+    # Check for closing: look for common closing phrases
     closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
     closing_found = any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: Look for a paragraph that either contains <br> tags or a phone number pattern
-    signature_found = False
-    for p in paragraphs:
-        if p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()):
-            signature_found = True
-            break
+    # Check for signature: look for <br> tags or a phone number
+    signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
     
     return True, "Email structure is valid."
 
 # ----------------------------------------------------------------
-# Correction Function: Merges missing parts from the master email.
-# ----------------------------------------------------------------
-
-def correct_email(generated_html: str, master_html: str) -> str:
-    gen_soup = BeautifulSoup(generated_html, "html.parser")
-    master_soup = BeautifulSoup(master_html, "html.parser")
-    
-    container = gen_soup.find("div", class_="container")
-    if not container:
-        return master_html  # Fallback entirely if container is missing
-    
-    # Check and insert greeting if missing
-    if not any(p.get_text().strip().startswith("Dear") for p in gen_soup.find_all("p")):
-        master_greeting = master_soup.find(lambda tag: tag.name == "p" and tag.get_text().strip().startswith("Dear"))
-        if master_greeting:
-            container.insert(0, master_greeting)
-    
-    # Check for minimum paragraphs; if missing, append additional ones from master
-    paragraphs = gen_soup.find_all("p")
-    if len(paragraphs) < 3:
-        master_paragraphs = master_soup.find_all("p")
-        for p in master_paragraphs[1:]:
-            container.append(p)
-    
-    # Check for hyperlink presence
-    if not gen_soup.find_all("a"):
-        master_link = master_soup.find("a")
-        if master_link:
-            container.append(master_link)
-    
-    # Check for closing and signature
-    closing_phrases = ["Cheers", "Best regards", "Sincerely", "Yours truly"]
-    if not any(any(phrase in p.get_text() for phrase in closing_phrases) for p in paragraphs):
-        master_closing = master_soup.find(lambda tag: tag.name == "p" and any(phrase in tag.get_text() for phrase in closing_phrases))
-        if master_closing:
-            container.append(master_closing)
-    
-    signature_found = False
-    for p in paragraphs:
-        if p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()):
-            signature_found = True
-            break
-    if not signature_found:
-        master_signature = master_soup.find_all("p")[-1]
-        if master_signature:
-            container.append(master_signature)
-    
-    return str(gen_soup)
-
-# ----------------------------------------------------------------
 # Models for Dynamic Email Content
 # ----------------------------------------------------------------
 
 class EmailSection(BaseModel):
-    type: str  # "greeting", "paragraph", "bullet_points", "hyperlinks"
-    content: Optional[str] = None   # For text sections like greeting or paragraph
+    type: str  # e.g., "greeting", "paragraph", "bullet_points", "hyperlinks"
+    content: Optional[str] = None   # For text sections like greeting, paragraph
     items: Optional[List[str]] = None  # For bullet lists or hyperlink lists
 
 class DynamicEmailPayload(BaseModel):
@@ -163,6 +125,12 @@ class DynamicEmailPayload(BaseModel):
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
+    """
+    Builds a styled HTML email from an ordered list of content sections.
+    Users define each section with a type (e.g., greeting, paragraph, bullet_points, hyperlinks).
+    For hyperlinks, each item should be in the format "Display Text|URL".
+    If the generated email doesn't meet validation criteria, it falls back to the master template.
+    """
     try:
         html_body = """
 <html>
@@ -205,7 +173,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   <body>
     <div class="container">
 """
-        # Process each content section in order
+        # Process each section in the ordered content list
         for section in email.content:
             section_type = section.type.lower()
             if section_type == "greeting" and section.content:
@@ -229,7 +197,6 @@ async def format_email_dynamic(email: DynamicEmailPayload):
             else:
                 if section.content:
                     html_body += f"<p>{section.content}</p>\n"
-        # Append closing and signature if provided
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
         if email.signature:
@@ -240,17 +207,17 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   </body>
 </html>
 """
-        # Validate the email structure
+        # Validate the generated email structure
         valid, validation_message = validate_email_structure(html_body)
         if not valid:
+            # Fallback to master template if validation fails
             html_body = MASTER_EMAIL_HTML
-
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
-# HTML-to-Text Endpoint (Optional Utility)
+# HTML-to-Text Endpoint (Utility)
 # ----------------------------------------------------------------
 
 class HTMLPayload(BaseModel):
