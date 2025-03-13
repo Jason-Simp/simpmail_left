@@ -7,7 +7,7 @@ import re
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Master Email Template (Fallback if generated email is insufficient)
+# Master Email Template (Reference - not used for fallback now)
 # ----------------------------------------------------------------
 
 MASTER_EMAIL_HTML = """
@@ -61,36 +61,44 @@ MASTER_EMAIL_HTML = """
 def count_sentences(html: str) -> int:
     soup = BeautifulSoup(html, "html.parser")
     text = soup.get_text(separator=" ")
-    # Split on punctuation that typically ends a sentence
+    # Split on common sentence-ending punctuation.
     sentences = re.split(r'[.!?]+', text)
     sentences = [s for s in sentences if s.strip()]
     return len(sentences)
 
 def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
+    """
+    Validates that the generated HTML email has:
+      - A greeting (a paragraph starting with "Dear")
+      - At least min_sentences in total
+      - At least one web link (an <a> tag)
+      - A closing (contains common phrases like "Cheers", "Best regards", "Sincerely", etc.)
+      - A signature (detected via <br> tags or a phone number pattern)
+    """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Check for greeting: at least one <p> starting with "Dear"
+    # Greeting check: find a paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().lower().startswith("dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Check for minimum sentence count
+    # Sentence count check
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
     
-    # Check for at least one hyperlink (<a> tag)
+    # Check for at least one web link (<a> tag)
     if not soup.find_all("a"):
-        return False, "Missing hyperlink."
+        return False, "Missing web link."
     
-    # Check for closing: look for common closing phrases
+    # Check for closing phrases
     closing_phrases = ["cheers", "best regards", "sincerely", "yours truly", "regards"]
     closing_found = any(any(phrase in p.get_text().lower() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for a <br> tag or a phone number pattern in any <p>
+    # Check for signature: look for <br> tag or a phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -102,9 +110,9 @@ def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
 # ----------------------------------------------------------------
 
 class EmailSection(BaseModel):
-    type: str  # e.g., "greeting", "paragraph", "bullet_points", "hyperlinks"
-    content: Optional[str] = None   # For text sections (greeting, paragraph)
-    items: Optional[List[str]] = None  # For bullet points or hyperlinks list
+    type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link"
+    content: Optional[str] = None  # For text sections (greeting, paragraph)
+    items: Optional[List[str]] = None  # For bullet lists or web link list
 
 class DynamicEmailPayload(BaseModel):
     subject: Optional[str] = None
@@ -160,7 +168,6 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   <body>
     <div class="container">
 """
-        # Process each section in order from the JSON payload
         for section in email.content:
             stype = section.type.lower()
             if stype == "greeting" and section.content:
@@ -172,7 +179,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                 for item in section.items:
                     html_body += f"  <li>{item}</li>\n"
                 html_body += "</ul>\n"
-            elif stype == "hyperlinks" and section.items:
+            elif stype == "web_link" and section.items:
                 for link in section.items:
                     parts = link.split("|")
                     if len(parts) == 2:
@@ -181,7 +188,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                         if display_text and url:
                             html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
                     else:
-                        # Skip invalid hyperlink entries
+                        # If format is invalid, skip this item
                         continue
             else:
                 if section.content:
@@ -196,10 +203,9 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   </body>
 </html>
 """
-        # Validate the generated email; if it doesn't pass, use the master template
         valid, msg = validate_email_structure(html_body)
         if not valid:
-            html_body = MASTER_EMAIL_HTML
+            raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -211,12 +217,11 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 @app.post("/format-email-plaintext")
 async def format_email_plaintext(email_text: str = Body(..., media_type="text/plain")):
     """
-    Accepts a plain text email, converts it into a structured payload using a parser,
+    Accepts a plain text email, converts it into a structured dynamic payload,
     and then formats it into a styled HTML email.
     """
     try:
         payload = parse_plain_text_email(email_text)
-        # Build HTML using similar logic as the JSON endpoint
         html_body = """
 <html>
   <head>
@@ -269,7 +274,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
                 for item in section["items"]:
                     html_body += f"  <li>{item}</li>\n"
                 html_body += "</ul>\n"
-            elif stype == "hyperlinks" and section.get("items"):
+            elif stype == "web_link" and section.get("items"):
                 for link in section["items"]:
                     parts = link.split("|")
                     if len(parts) == 2:
@@ -294,7 +299,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
 """
         valid, msg = validate_email_structure(html_body)
         if not valid:
-            html_body = MASTER_EMAIL_HTML
+            raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": payload.get("subject", ""), "body": html_body}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
