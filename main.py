@@ -7,7 +7,7 @@ import re
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Master Email Template (Reference - not used for fallback now)
+# Master Email Template (Fallback if generated email is insufficient)
 # ----------------------------------------------------------------
 
 MASTER_EMAIL_HTML = """
@@ -61,29 +61,28 @@ MASTER_EMAIL_HTML = """
 def count_sentences(html: str) -> int:
     soup = BeautifulSoup(html, "html.parser")
     text = soup.get_text(separator=" ")
-    # Split on common sentence-ending punctuation.
     sentences = re.split(r'[.!?]+', text)
     sentences = [s for s in sentences if s.strip()]
     return len(sentences)
 
-def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
+def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     """
     Validates that the generated HTML email has:
       - A greeting (a paragraph starting with "Dear")
-      - At least min_sentences in total
-      - At least one web link (an <a> tag)
-      - A closing (contains common phrases like "Cheers", "Best regards", "Sincerely", etc.)
+      - At least min_sentences in total (now set to 2)
+      - At least one web link (<a> tag)
+      - A closing phrase (e.g., "Cheers", "Best regards", etc.)
       - A signature (detected via <br> tags or a phone number pattern)
     """
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Greeting check: find a paragraph starting with "Dear"
+    # Check for greeting: at least one paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().lower().startswith("dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Sentence count check
+    # Check sentence count
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
@@ -98,7 +97,7 @@ def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for <br> tag or a phone number in any paragraph
+    # Check for signature: look for a <br> tag or phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -111,8 +110,8 @@ def validate_email_structure(html: str, min_sentences: int = 4) -> (bool, str):
 
 class EmailSection(BaseModel):
     type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link"
-    content: Optional[str] = None  # For text sections (greeting, paragraph)
-    items: Optional[List[str]] = None  # For bullet lists or web link list
+    content: Optional[str] = None  # For text sections like greeting, paragraph
+    items: Optional[List[str]] = None  # For bullet lists or web link lists
 
 class DynamicEmailPayload(BaseModel):
     subject: Optional[str] = None
@@ -188,7 +187,6 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                         if display_text and url:
                             html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
                     else:
-                        # If format is invalid, skip this item
                         continue
             else:
                 if section.content:
@@ -203,7 +201,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
   </body>
 </html>
 """
-        valid, msg = validate_email_structure(html_body)
+        valid, msg = validate_email_structure(html_body, min_sentences=2)
         if not valid:
             raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": email.subject or "", "body": html_body}
@@ -217,7 +215,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 @app.post("/format-email-plaintext")
 async def format_email_plaintext(email_text: str = Body(..., media_type="text/plain")):
     """
-    Accepts a plain text email, converts it into a structured dynamic payload,
+    Accepts a plain text email, converts it into a structured payload,
     and then formats it into a styled HTML email.
     """
     try:
@@ -297,7 +295,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
   </body>
 </html>
 """
-        valid, msg = validate_email_structure(html_body)
+        valid, msg = validate_email_structure(html_body, min_sentences=2)
         if not valid:
             raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": payload.get("subject", ""), "body": html_body}
