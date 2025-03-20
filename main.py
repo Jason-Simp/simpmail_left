@@ -3,11 +3,12 @@ from pydantic import BaseModel
 from typing import List, Optional
 from bs4 import BeautifulSoup
 import re
+import traceback
 
 app = FastAPI()
 
 # ----------------------------------------------------------------
-# Master Email Template (Fallback if generated email is insufficient)
+# Master Email Template (Reference - not used as fallback now)
 # ----------------------------------------------------------------
 
 MASTER_EMAIL_HTML = """
@@ -69,7 +70,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     """
     Validates that the generated HTML email has:
       - A greeting (a paragraph starting with "Dear")
-      - At least min_sentences in total (now set to 2)
+      - At least min_sentences in total (here set to 2)
       - At least one web link (<a> tag)
       - A closing phrase (e.g., "Cheers", "Best regards", etc.)
       - A signature (detected via <br> tags or a phone number pattern)
@@ -77,12 +78,12 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Check for greeting: at least one paragraph starting with "Dear"
+    # Check for greeting: find a paragraph starting with "Dear"
     greeting_found = any(p.get_text().strip().lower().startswith("dear") for p in paragraphs)
     if not greeting_found:
         return False, "Missing greeting."
     
-    # Check sentence count
+    # Check for minimum sentence count
     sentence_count = count_sentences(html)
     if sentence_count < min_sentences:
         return False, f"Not enough sentences (found {sentence_count}, require at least {min_sentences})."
@@ -97,7 +98,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for a <br> tag or phone number in any paragraph
+    # Check for signature: look for <br> tag or phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -110,8 +111,8 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
 
 class EmailSection(BaseModel):
     type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link"
-    content: Optional[str] = None  # For text sections like greeting, paragraph
-    items: Optional[List[str]] = None  # For bullet lists or web link lists
+    content: Optional[str] = None
+    items: Optional[List[str]] = None
 
 class DynamicEmailPayload(BaseModel):
     subject: Optional[str] = None
@@ -206,18 +207,87 @@ async def format_email_dynamic(email: DynamicEmailPayload):
             raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": email.subject or "", "body": html_body}
     except Exception as e:
+        tb = traceback.format_exc()
+        print("Error in /format-email-dynamic:")
+        print(tb)
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
 # Plain Text Email Formatting Endpoint
 # ----------------------------------------------------------------
 
+def parse_plain_text_email(text: str) -> dict:
+    """
+    Converts a plain text email into a structured payload dictionary.
+    Heuristics:
+      - The first line starting with "Dear" is the greeting.
+      - Lines starting with "- " are bullet points.
+      - Lines that contain "http" or "www." are considered web links.
+      - Lines containing common closing words (cheers, best regards, etc.) indicate the closing,
+        and subsequent lines are part of the signature.
+      - All other lines are treated as paragraphs.
+    """
+    lines = text.splitlines()
+    content = []
+    closing = None
+    signature_lines = []
+    subject = ""
+    in_signature = False
+    hyperlink_found = False
+    closing_words = ["cheers", "best regards", "sincerely", "regards", "yours truly"]
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+
+        # If we haven't added a greeting yet and line starts with "Dear", treat as greeting.
+        if not content and line.lower().startswith("dear"):
+            content.append({"type": "greeting", "content": line})
+            continue
+
+        # Check if line seems to indicate a closing.
+        if any(word in line.lower() for word in closing_words):
+            closing = line
+            in_signature = True
+            continue
+
+        if in_signature:
+            signature_lines.append(line)
+            continue
+
+        # Check for bullet points
+        if line.startswith("- "):
+            if content and content[-1]["type"] == "bullet_points":
+                content[-1]["items"].append(line[2:].strip())
+            else:
+                content.append({"type": "bullet_points", "items": [line[2:].strip()]})
+            continue
+
+        # Check for web link
+        if not hyperlink_found and ("http" in line or "www." in line):
+            # If not in Display Text|URL format, use default display text "Click Here"
+            if "|" not in line:
+                link_item = f"Click Here|{line}"
+            else:
+                link_item = line
+            content.append({"type": "web_link", "items": [link_item]})
+            hyperlink_found = True
+            continue
+
+        # Otherwise, treat as paragraph.
+        content.append({"type": "paragraph", "content": line})
+
+    payload = {
+        "subject": subject,
+        "content": content,
+        "closing": closing,
+        "signature": "\n".join(signature_lines) if signature_lines else None
+    }
+    return payload
+
 @app.post("/format-email-plaintext")
 async def format_email_plaintext(email_text: str = Body(..., media_type="text/plain")):
-    """
-    Accepts a plain text email, converts it into a structured payload,
-    and then formats it into a styled HTML email.
-    """
     try:
         payload = parse_plain_text_email(email_text)
         html_body = """
@@ -300,6 +370,9 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
             raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
         return {"subject": payload.get("subject", ""), "body": html_body}
     except Exception as e:
+        tb = traceback.format_exc()
+        print("Error in /format-email-plaintext:")
+        print(tb)
         raise HTTPException(status_code=500, detail=str(e))
 
 # ----------------------------------------------------------------
@@ -317,4 +390,7 @@ async def html_to_text_endpoint(payload: HTMLPayload):
         text_content = soup.get_text(separator="\n", strip=True)
         return {"text": text_content}
     except Exception as e:
+        tb = traceback.format_exc()
+        print("Error in /html-to-text:")
+        print(tb)
         raise HTTPException(status_code=500, detail=str(e))
