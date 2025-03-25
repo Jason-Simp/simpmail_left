@@ -98,7 +98,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for a <br> tag or phone number in any paragraph
+    # Check for signature: look for a <br> tag or phone number pattern in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -110,7 +110,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
 # ----------------------------------------------------------------
 
 class EmailSection(BaseModel):
-    type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link"
+    type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link" or "web_links"
     content: Optional[str] = None  # For text sections like greeting, paragraph
     items: Optional[List[str]] = None  # For bullet lists or web link lists
 
@@ -179,7 +179,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                 for item in section.items:
                     html_body += f"  <li>{item}</li>\n"
                 html_body += "</ul>\n"
-            elif stype == "web_link" and section.items:
+            elif stype in ["web_link", "web_links"] and section.items:
                 for link in section.items:
                     # First try to match Markdown-style link: [Text](URL)
                     md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', link)
@@ -204,7 +204,6 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
         if email.signature:
-            # Check if signature is a list, join if needed.
             if isinstance(email.signature, list):
                 signature_str = "\n".join(email.signature)
             else:
@@ -236,7 +235,7 @@ def parse_plain_text_email(text: str) -> dict:
     Heuristics:
       - The first line starting with "Dear" is the greeting.
       - Lines starting with "- " are bullet points.
-      - Lines that contain "http" or "www." are considered web links (Markdown or plain).
+      - Lines that contain "http" or "www." are considered web links (Markdown or pipe-delimited).
       - Lines containing common closing words (cheers, best regards, etc.) indicate the closing,
         and subsequent lines are part of the signature.
       - All other lines are treated as paragraphs.
@@ -255,12 +254,10 @@ def parse_plain_text_email(text: str) -> dict:
         if not line:
             continue
 
-        # If we haven't added a greeting yet and line starts with "Dear", treat as greeting.
         if not content and line.lower().startswith("dear"):
             content.append({"type": "greeting", "content": line})
             continue
 
-        # Check if line seems to indicate a closing.
         if any(word in line.lower() for word in closing_words):
             closing = line
             in_signature = True
@@ -270,7 +267,6 @@ def parse_plain_text_email(text: str) -> dict:
             signature_lines.append(line)
             continue
 
-        # Check for bullet points
         if line.startswith("- "):
             if content and content[-1]["type"] == "bullet_points":
                 content[-1]["items"].append(line[2:].strip())
@@ -278,18 +274,16 @@ def parse_plain_text_email(text: str) -> dict:
                 content.append({"type": "bullet_points", "items": [line[2:].strip()]})
             continue
 
-        # Check for web link (Markdown style or containing http/www)
         if not hyperlink_found and ("http" in line or "www." in line):
             md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', line)
             if md_match:
-                link_item = line  # Already in proper Markdown format
+                link_item = line
             else:
                 link_item = f"Click Here|{line}"
             content.append({"type": "web_link", "items": [link_item]})
             hyperlink_found = True
             continue
 
-        # Otherwise, treat as paragraph.
         content.append({"type": "paragraph", "content": line})
 
     payload = {
@@ -356,7 +350,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
                 for item in section["items"]:
                     html_body += f"  <li>{item}</li>\n"
                 html_body += "</ul>\n"
-            elif stype == "web_link" and section.get("items"):
+            elif stype in ["web_link", "web_links"] and section.get("items"):
                 for link in section["items"]:
                     md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', link)
                     if md_match:
