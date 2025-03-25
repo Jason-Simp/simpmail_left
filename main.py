@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Body
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Optional, Union
 from bs4 import BeautifulSoup
 import re
 import traceback
@@ -98,7 +98,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     if not closing_found:
         return False, "Missing closing."
     
-    # Check for signature: look for a <br> tag or phone number pattern in any paragraph
+    # Check for signature: look for a <br> tag or phone number in any paragraph
     signature_found = any(p.find("br") or re.search(r"\d{3}[-\s]?\d{3}[-\s]?\d{4}", p.get_text()) for p in paragraphs)
     if not signature_found:
         return False, "Missing signature."
@@ -118,7 +118,7 @@ class DynamicEmailPayload(BaseModel):
     subject: Optional[str] = None
     content: List[EmailSection]
     closing: Optional[str] = None
-    signature: Optional[str] = None
+    signature: Optional[Union[str, List[str]]] = None
 
 # ----------------------------------------------------------------
 # Dynamic Email Formatting Endpoint (JSON)
@@ -181,7 +181,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                 html_body += "</ul>\n"
             elif stype == "web_link" and section.items:
                 for link in section.items:
-                    # First, try to match Markdown-style link: [Text](URL)
+                    # First try to match Markdown-style link: [Text](URL)
                     md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', link)
                     if md_match:
                         display_text = md_match.group(1).strip()
@@ -189,7 +189,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                         if display_text and url:
                             html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
                         continue
-                    # Fallback: check for pipe-delimited format "Text|URL"
+                    # Otherwise, assume pipe-delimited format "Text|URL"
                     parts = link.split("|")
                     if len(parts) == 2:
                         display_text = parts[0].strip()
@@ -204,7 +204,12 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         if email.closing:
             html_body += f"<p>{email.closing}</p>\n"
         if email.signature:
-            formatted_signature = email.signature.replace("\n", "<br>")
+            # Check if signature is a list, join if needed.
+            if isinstance(email.signature, list):
+                signature_str = "\n".join(email.signature)
+            else:
+                signature_str = email.signature
+            formatted_signature = signature_str.replace("\n", "<br>")
             html_body += f"<p>{formatted_signature}</p>\n"
         html_body += """
     </div>
@@ -231,7 +236,7 @@ def parse_plain_text_email(text: str) -> dict:
     Heuristics:
       - The first line starting with "Dear" is the greeting.
       - Lines starting with "- " are bullet points.
-      - Lines that contain "http" or "www." are considered web links (and can be in Markdown format).
+      - Lines that contain "http" or "www." are considered web links (Markdown or plain).
       - Lines containing common closing words (cheers, best regards, etc.) indicate the closing,
         and subsequent lines are part of the signature.
       - All other lines are treated as paragraphs.
@@ -275,12 +280,10 @@ def parse_plain_text_email(text: str) -> dict:
 
         # Check for web link (Markdown style or containing http/www)
         if not hyperlink_found and ("http" in line or "www." in line):
-            # Check if Markdown-style link
             md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', line)
             if md_match:
                 link_item = line  # Already in proper Markdown format
             else:
-                # Otherwise, use default display text "Click Here"
                 link_item = f"Click Here|{line}"
             content.append({"type": "web_link", "items": [link_item]})
             hyperlink_found = True
