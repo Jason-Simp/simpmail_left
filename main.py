@@ -45,7 +45,7 @@ MASTER_EMAIL_HTML = """
   </head>
   <body>
     <div class="container">
-      <p>Dear [Recipient Name],</p>
+      <p class="greeting">Dear [Recipient Name],</p>
       <p>Welcome to Brain Bytes Creative, where we turn your ideas into reality.</p>
       <p><a href="https://www.brainbytescreative.com" target="_blank">Visit our website</a></p>
       <p>Best regards,</p>
@@ -69,7 +69,7 @@ def count_sentences(html: str) -> int:
 def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     """
     Validates that the generated HTML email has:
-      - A greeting (a paragraph starting with "Dear")
+      - A greeting (a <p> element with class "greeting")
       - At least min_sentences in total (here set to 2)
       - At least one web link (<a> tag)
       - A closing phrase (e.g., "Cheers", "Best regards", etc.)
@@ -78,8 +78,8 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
     
-    # Check for greeting: at least one paragraph starting with "Dear"
-    greeting_found = any(p.get_text().strip().lower().startswith("dear") for p in paragraphs)
+    # Check for greeting using the class "greeting"
+    greeting_found = bool(soup.find("p", class_="greeting"))
     if not greeting_found:
         return False, "Missing greeting."
     
@@ -92,7 +92,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     if not soup.find_all("a"):
         return False, "Missing web link."
     
-    # Check for closing phrases
+    # Check for closing phrases (case-insensitive)
     closing_phrases = ["cheers", "best regards", "sincerely", "yours truly", "regards"]
     closing_found = any(any(phrase in p.get_text().lower() for phrase in closing_phrases) for p in paragraphs)
     if not closing_found:
@@ -111,8 +111,8 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
 
 class EmailSection(BaseModel):
     type: str  # e.g., "greeting", "paragraph", "bullet_points", "web_link" or "web_links"
-    content: Optional[str] = None  # For text sections like greeting, paragraph
-    items: Optional[List[str]] = None  # For bullet lists or web link lists
+    content: Optional[str] = None
+    items: Optional[List[str]] = None
 
 class DynamicEmailPayload(BaseModel):
     subject: Optional[str] = None
@@ -171,7 +171,8 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         for section in email.content:
             stype = section.type.lower()
             if stype == "greeting" and section.content:
-                html_body += f"<p>{section.content}</p>\n"
+                # Add a special class for greetings
+                html_body += f'<p class="greeting">{section.content}</p>\n'
             elif stype == "paragraph" and section.content:
                 html_body += f"<p>{section.content}</p>\n"
             elif stype == "bullet_points" and section.items:
@@ -181,7 +182,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                 html_body += "</ul>\n"
             elif stype in ["web_link", "web_links"] and section.items:
                 for link in section.items:
-                    # First try to match Markdown-style link: [Text](URL)
+                    # Try Markdown-style: [Text](URL)
                     md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', link)
                     if md_match:
                         display_text = md_match.group(1).strip()
@@ -189,7 +190,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                         if display_text and url:
                             html_body += f'<p><a href="{url}" target="_blank">{display_text}</a></p>\n'
                         continue
-                    # Otherwise, assume pipe-delimited format "Text|URL"
+                    # Otherwise, assume pipe-delimited "Text|URL"
                     parts = link.split("|")
                     if len(parts) == 2:
                         display_text = parts[0].strip()
@@ -233,11 +234,10 @@ def parse_plain_text_email(text: str) -> dict:
     """
     Converts a plain text email into a structured payload dictionary.
     Heuristics:
-      - The first line starting with "Dear" is the greeting.
+      - The first line starting with "Dear" is considered a greeting.
       - Lines starting with "- " are bullet points.
-      - Lines that contain "http" or "www." are considered web links (Markdown or pipe-delimited).
-      - Lines containing common closing words (cheers, best regards, etc.) indicate the closing,
-        and subsequent lines are part of the signature.
+      - Lines containing "http" or "www." are considered web links (can be Markdown or pipe-delimited).
+      - Lines containing common closing words indicate the closing; subsequent lines are the signature.
       - All other lines are treated as paragraphs.
     """
     lines = text.splitlines()
@@ -254,10 +254,12 @@ def parse_plain_text_email(text: str) -> dict:
         if not line:
             continue
 
+        # First, if there's no content and the line starts with "Dear", it's a greeting.
         if not content and line.lower().startswith("dear"):
             content.append({"type": "greeting", "content": line})
             continue
 
+        # Check if the line contains a closing word.
         if any(word in line.lower() for word in closing_words):
             closing = line
             in_signature = True
@@ -267,6 +269,7 @@ def parse_plain_text_email(text: str) -> dict:
             signature_lines.append(line)
             continue
 
+        # Check for bullet points.
         if line.startswith("- "):
             if content and content[-1]["type"] == "bullet_points":
                 content[-1]["items"].append(line[2:].strip())
@@ -274,16 +277,18 @@ def parse_plain_text_email(text: str) -> dict:
                 content.append({"type": "bullet_points", "items": [line[2:].strip()]})
             continue
 
+        # Check for web links (Markdown style or containing http/www).
         if not hyperlink_found and ("http" in line or "www." in line):
             md_match = re.match(r'^\[(.*?)\]\((.*?)\)$', line)
             if md_match:
-                link_item = line
+                link_item = line  # Already in Markdown format.
             else:
                 link_item = f"Click Here|{line}"
             content.append({"type": "web_link", "items": [link_item]})
             hyperlink_found = True
             continue
 
+        # Otherwise, treat as a paragraph.
         content.append({"type": "paragraph", "content": line})
 
     payload = {
@@ -342,7 +347,7 @@ async def format_email_plaintext(email_text: str = Body(..., media_type="text/pl
         for section in payload["content"]:
             stype = section["type"].lower()
             if stype == "greeting" and section.get("content"):
-                html_body += f"<p>{section['content']}</p>\n"
+                html_body += f'<p class="greeting">{section["content"]}</p>\n'
             elif stype == "paragraph" and section.get("content"):
                 html_body += f"<p>{section['content']}</p>\n"
             elif stype == "bullet_points" and section.get("items"):
