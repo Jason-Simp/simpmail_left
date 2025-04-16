@@ -9,7 +9,7 @@ app = FastAPI()
 
 
 # ────────────────────────────────────────────────────────────────────────────────
-# Helpers: link replacement, embedding, sentence counting, validation
+# Helpers: Markdown link replacement, inline embedding, sentence counting, validation
 # ────────────────────────────────────────────────────────────────────────────────
 
 def replace_markdown_links(text: str) -> str:
@@ -19,7 +19,7 @@ def replace_markdown_links(text: str) -> str:
         r'<a href="\2" target="_blank">\1</a>',
         text
     )
-    # 2) Bare URLs auto-link
+    # 2) Auto-link bare URLs
     text = re.sub(
         r'(?<!["\'>])\b(https?://[^\s<]+)\b',
         r'<a href="\1" target="_blank">\1</a>',
@@ -30,7 +30,7 @@ def replace_markdown_links(text: str) -> str:
 def embed_links(text: str, link_map: dict) -> str:
     """
     Replace the first occurrence of each anchor in text with its <a> tag,
-    removing it from link_map once embedded.
+    then remove it from link_map.
     """
     for anchor, url in list(link_map.items()):
         pattern = re.escape(anchor)
@@ -51,7 +51,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     soup = BeautifulSoup(html, "html.parser")
     paragraphs = soup.find_all("p")
 
-    # 1) Greeting: <p class="greeting">
+    # 1) Greeting: must have <p class="greeting">
     if not soup.find("p", class_="greeting"):
         return False, "Missing greeting."
 
@@ -59,25 +59,41 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     if count_sentences(html) < min_sentences:
         return False, "Not enough sentences."
 
-    # 3) At least one <a> link
+    # 3) At least one link
     if not soup.find("a"):
         return False, "Missing web link."
 
-    # 4) Closing detection
-    closers = [
-        "cheers", "best regards", "sincerely", "regards", "yours truly",
-        "best", "thanks", "thank you", "warm regards",
-        "looking forward to speaking with you",
-        "looking forward to your response"
+    # 4) Closing must match approved list
+    approved_closings = [
+        "sincerely,",
+        "best regards,",
+        "kind regards,",
+        "warm regards,",
+        "regards,",
+        "best wishes,",
+        "all the best,",
+        "thank you,",
+        "thanks again,",
+        "many thanks,",
+        "with appreciation,",
+        "appreciatively,",
+        "respectfully,",
+        "respectfully yours,",
+        "yours truly,",
+        "cheers,",
+        "take care,",
+        "looking forward to your response,",
+        "thanks for your time,",
+        "have a great day,"
     ]
     close_idxs = [
-        i for i,p in enumerate(paragraphs)
-        if any(c in p.get_text().lower() for c in closers)
+        i for i, p in enumerate(paragraphs)
+        if p.get_text().strip().lower() in approved_closings
     ]
     if not close_idxs:
-        return False, "Missing closing."
+        return False, "Missing or unapproved closing."
 
-    # 5) Signature: any paragraph after the last closing
+    # 5) Signature: there must be at least one <p> after the last closing
     last_close = close_idxs[-1]
     if len(paragraphs) <= last_close + 1:
         return False, "Missing signature."
@@ -90,7 +106,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
 # ────────────────────────────────────────────────────────────────────────────────
 
 class EmailSection(BaseModel):
-    type: str                    # "greeting", "paragraph", "bullet_points", "web_link", etc.
+    type: str                      # "greeting", "paragraph", "bullet_points", "web_link", etc.
     content: Optional[str] = None
     items: Optional[List[str]] = None
 
@@ -107,25 +123,30 @@ class DynamicEmailPayload(BaseModel):
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
-    # 1) Extract and remove any web_link(s) sections into link_map
+    # 1) Extract web_link(s) into link_map
     link_map = {}
     filtered = []
     for sec in email.content:
         t = sec.type.lower()
         if t in ("web_link", "web_links") and sec.items:
             for item in sec.items:
+                # We don't enforce exact-match; just store anchor|url pairs if present
                 if "|" in item:
                     anchor, url = item.split("|", 1)
                     link_map[anchor.strip()] = url.strip()
+                else:
+                    # Also run Markdown conversion inline for any leftover text
+                    # We'll append that later if no pipe was used
+                    link_map[item] = None
         else:
             filtered.append(sec)
 
-    # 2) Build the HTML structure
-    html_parts = [
+    # 2) Build HTML
+    parts = [
         "<html><head><style>",
         "body{font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;color:#333}",
-        ".container{max-width:600px;margin:auto;background:#fff;padding:20px;border-radius:8px;"
-        "box-shadow:0 0 10px rgba(0,0,0,0.1)}",
+        ".container{max-width:600px;margin:auto;background:#fff;padding:20px;"
+        "border-radius:8px;box-shadow:0 0 10px rgba(0,0,0,0.1)}",
         "p{font-size:16px;line-height:1.5;margin:10px 0}",
         "ul,li{font-size:16px;line-height:1.5;margin:10px 0;padding-left:20px}",
         "a{color:#007bff;text-decoration:none}a:hover{text-decoration:underline}",
@@ -134,40 +155,53 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 
     for sec in filtered:
         st = sec.type.lower()
+
         if st == "greeting" and sec.content:
-            html_parts.append(f'<p class="greeting">{sec.content}</p>')
+            parts.append(f'<p class="greeting">{sec.content}</p>')
+
         elif st == "paragraph" and sec.content:
-            txt = replace_markdown_links(sec.content)
-            txt = embed_links(txt, link_map)
-            html_parts.append(f"<p>{txt}</p>")
+            text = replace_markdown_links(sec.content)
+            text = embed_links(text, link_map)
+            parts.append(f"<p>{text}</p>")
+
         elif st == "bullet_points" and sec.items:
-            html_parts.append("<ul>")
+            parts.append("<ul>")
             for itm in sec.items:
                 it = replace_markdown_links(itm)
                 it = embed_links(it, link_map)
-                html_parts.append(f"<li>{it}</li>")
-            html_parts.append("</ul>")
+                parts.append(f"<li>{it}</li>")
+            parts.append("</ul>")
+
+        elif st in ("web_link", "web_links") and sec.items:
+            # Render any standalone web_link items
+            for item in sec.items:
+                # Convert any Markdown link in the string
+                rendered = replace_markdown_links(item)
+                rendered = embed_links(rendered, link_map)
+                parts.append(f"<p>{rendered}</p>")
+
         else:
             if sec.content:
-                txt = replace_markdown_links(sec.content)
-                txt = embed_links(txt, link_map)
-                html_parts.append(f"<p>{txt}</p>")
+                text = replace_markdown_links(sec.content)
+                text = embed_links(text, link_map)
+                parts.append(f"<p>{text}</p>")
 
-    # 3) Append any leftover links at the bottom
+    # 3) Append leftover pipe-defined links
     for anchor, url in link_map.items():
-        html_parts.append(f'<p><a href="{url}" target="_blank">{anchor}</a></p>')
+        if url:
+            parts.append(f'<p><a href="{url}" target="_blank">{anchor}</a></p>')
 
     # 4) Closing & signature
     if email.closing:
-        html_parts.append(f"<p>{email.closing}</p>")
+        parts.append(f"<p>{email.closing}</p>")
     if email.signature:
         sig = "\n".join(email.signature) if isinstance(email.signature, list) else email.signature
-        html_parts.append(f"<p>{sig.replace(chr(10), '<br>')}</p>")
+        parts.append(f"<p>{sig.replace(chr(10),'<br>')}</p>")
 
-    html_parts.append("</div></body></html>")
-    body = "\n".join(html_parts)
+    parts.append("</div></body></html>")
+    body = "\n".join(parts)
 
-    # 5) Validate structure
+    # 5) Validate and return
     ok, msg = validate_email_structure(body)
     if not ok:
         raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
