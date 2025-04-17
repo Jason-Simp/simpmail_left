@@ -59,13 +59,19 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
     soup = BeautifulSoup(html, "html.parser")
     paras = soup.find_all("p")
 
+    # 1) Greeting
     if not soup.find("p", class_="greeting"):
         return False, "Missing greeting."
+
+    # 2) Sentence count
     if count_sentences(html) < min_sentences:
         return False, "Not enough sentences."
+
+    # 3) At least one link
     if not soup.find("a"):
         return False, "Missing web link."
 
+    # 4) Approved closings must end with comma or exclamation
     base_closings = {
         "sincerely", "best regards", "kind regards", "warm regards",
         "regards", "best wishes", "all the best", "thank you", "thanks again",
@@ -80,6 +86,7 @@ def validate_email_structure(html: str, min_sentences: int = 2) -> (bool, str):
             close_idxs.append(i)
     if not close_idxs:
         return False, "Missing or unapproved closing."
+    # 5) Signature present after closing
     if len(paras) <= close_idxs[-1] + 1:
         return False, "Missing signature."
 
@@ -106,7 +113,7 @@ class DynamicEmailPayload(BaseModel):
 
 @app.post("/format-email-dynamic")
 async def format_email_dynamic(email: DynamicEmailPayload):
-    # 1) Extract pipe‑defined links
+    # 1) Extract pipe‑delimited links
     link_map = {}
     filtered = []
     for sec in email.content:
@@ -114,8 +121,8 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         if t in ("web_link", "web_links") and sec.items:
             for item in sec.items:
                 if "|" in item:
-                    a, u = item.split("|", 1)
-                    link_map[a.strip()] = u.strip()
+                    anchor, url = item.split("|", 1)
+                    link_map[anchor.strip()] = url.strip()
         else:
             filtered.append(sec)
 
@@ -129,7 +136,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         if st == "greeting" and sec.content:
             html_parts.append(f'<p class="greeting">{sec.content}</p>')
 
-        # Paragraph (with possible numbered list)
+        # Paragraph (with numbered list detection)
         elif st == "paragraph" and sec.content:
             lines = sec.content.splitlines()
             numeric_items = []
@@ -155,23 +162,12 @@ async def format_email_dynamic(email: DynamicEmailPayload):
 
         # Bullet points
         elif st == "bullet_points" and sec.items:
-            # check if items themselves are numeric
-            if all(NUMERIC_ITEM_RE.match(itm) for itm in sec.items):
-                html_parts.append("<ol>")
-                for itm in sec.items:
-                    m = NUMERIC_ITEM_RE.match(itm)
-                    content = m.group(1) if m else itm
-                    content = replace_markdown_links(content)
-                    content = embed_links(content, link_map)
-                    html_parts.append(f"<li>{content}</li>")
-                html_parts.append("</ol>")
-            else:
-                html_parts.append("<ul>")
-                for itm in sec.items:
-                    it = replace_markdown_links(itm)
-                    it = embed_links(it, link_map)
-                    html_parts.append(f"<li>{it}</li>")
-                html_parts.append("</ul>")
+            html_parts.append("<ul>")
+            for itm in sec.items:
+                it = replace_markdown_links(itm)
+                it = embed_links(it, link_map)
+                html_parts.append(f"<li>{it}</li>")
+            html_parts.append("</ul>")
 
         # Explicit web_links
         elif st in ("web_link", "web_links") and sec.items:
@@ -188,7 +184,7 @@ async def format_email_dynamic(email: DynamicEmailPayload):
                 txt = embed_links(txt, link_map)
                 html_parts.append(f"<p>{txt}</p>")
 
-    # 3) Leftover pipe links
+    # 3) Leftover pipe‑links
     for anchor, url in link_map.items():
         html_parts.append(f'<p><a href="{url}" target="_blank">{anchor}</a></p>')
 
@@ -208,6 +204,3 @@ async def format_email_dynamic(email: DynamicEmailPayload):
         raise HTTPException(status_code=422, detail=f"Email structure invalid: {msg}")
 
     return {"subject": email.subject or "", "body": body}
-git add main.py
-git commit -m "Lock closing phrases to approved list"
-git push origin master
