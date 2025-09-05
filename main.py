@@ -1,86 +1,166 @@
-# main.py
-
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from typing import List, Optional, Union
+from typing import List, Optional, Union, Literal
 from bs4 import BeautifulSoup
 import re, unicodedata
 
-app = FastAPI()
+app = FastAPI(title="Simpmail Formatter (Balanced v2, HTML preview)")
 
-# ────────────────────────────────────────────────────────────────────────────────
-# Regex Patterns
-# ────────────────────────────────────────────────────────────────────────────────
+# ───────────────────────────
+# Regexes
+# ───────────────────────────
+MD_LINK_RE   = re.compile(r'\[(.*?)\]\((https?://[^\s)]+)\)')
+BARE_URL_RE  = re.compile(r'(?<!["\'>])\b(https?://[^\s<]+)\b')
+DOMAIN_RE    = re.compile(r'(?<!@)\b((?:https?://)?(?:www\.)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s<]*)?)\b')
+SENT_SPLIT   = re.compile(r'[\.!?]+')
+TAG_RE       = re.compile(r'<[a-zA-Z][\s\S]*?>')
+LIST_LEADER  = re.compile(r'^\s*(?:[-*•]|(?:\d+)[.)])\s+')
 
-MD_LINK_RE  = re.compile(r'\[(.*?)\]\((https?://[^\s)]+)\)')
-BARE_URL_RE = re.compile(r'(?<!["\'>])\b(https?://[^\s<]+)\b')
-SENT_SPLIT  = re.compile(r'[\.!?]+')
+# ───────────────────────────
+# Inline styles (email-safe)
+# ───────────────────────────
+BODY_STYLE = "margin:0;padding:0;background:#ffffff;"
+WRAP_STYLE = (
+    "font-family:Arial,sans-serif;"
+    "font-size:16px;"
+    "line-height:1.5;"
+    "color:#222;"
+    "padding:0 16px;"
+    "max-width:600px;"
+)
+P_STYLE    = "margin:0 0 12px 0;"
+UL_STYLE   = "margin:0 0 12px 0;padding-left:20px;"
+LI_STYLE   = "margin:6px 0 6px 0;"
+A_STYLE    = "color:#0b57d0;text-decoration:none;"
 
-# ────────────────────────────────────────────────────────────────────────────────
-# Inline CSS
-# ────────────────────────────────────────────────────────────────────────────────
-
-CSS = """
-body{font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;color:#333}
-.container{max-width:600px;margin:auto;background:#fff;padding:20px;border-radius:8px;
-box-shadow:0 0 10px rgba(0,0,0,0.1)}
-p{font-size:16px;line-height:1.5;margin:10px 0}
-ul,li{font-size:16px;line-height:1.5;margin:10px 0;padding-left:20px}
-a{color:#007bff;text-decoration:none}a:hover{text-decoration:underline}
-"""
-
-# ────────────────────────────────────────────────────────────────────────────────
+# ───────────────────────────
 # Helpers
-# ────────────────────────────────────────────────────────────────────────────────
-
+# ───────────────────────────
 def replace_links(text: str) -> str:
-    text = MD_LINK_RE.sub(r'<a href="\2" target="_blank">\1</a>', text)
-    return BARE_URL_RE.sub(r'<a href="\1" target="_blank">\1</a>', text)
+    # [text](url)
+    text = MD_LINK_RE.sub(r'<a href="\2" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
+    # https://... or http://...
+    text = BARE_URL_RE.sub(r'<a href="\1" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
+    # bare domains / www.
+    def _dom(m):
+        url = m.group(1)
+        href = url if url.startswith(("http://","https://")) else "http://" + url
+        return f'<a href="{href}" style="{A_STYLE}" target="_blank">{url}</a>'
+    return DOMAIN_RE.sub(_dom, text)
 
-def count_sentences(html: str) -> int:
-    raw = BeautifulSoup(html, "html.parser").get_text(" ")
-    return sum(1 for part in SENT_SPLIT.split(raw) if part.strip())
+def sanitize_html(html_text: str) -> str:
+    """
+    Email-safe sanitizer:
+    - Decompose dangerous tags (script, style)
+    - Allow common inline tags and anchors
+    - For everything else (html/body/div/table/etc.), UNWRAP (keep contents)
+    """
+    soup = BeautifulSoup(html_text, "html.parser")
 
-def starts_with_emoji(s: str) -> bool:
-    if not s: return False
-    cat = unicodedata.category(s[0])
-    return cat.startswith("So") or cat.startswith("Sk")
+    dangerous = {"script", "style"}
+    allowed   = {"p","br","a","ul","ol","li","b","strong","i","em","span","code"}
 
-def starts_with_number(s: str) -> bool:
-    return bool(re.match(r'^\s*\d+\.', s))
+    for tag in soup.find_all(True):
+        name = tag.name.lower()
 
-def validate(html: str) -> (bool, str):
-    soup = BeautifulSoup(html, "html.parser")
-    paras = soup.find_all("p")
-    if not soup.find("p", class_="greeting"):
-        return False, "Missing greeting."
-    if count_sentences(html) < 2:
-        return False, "Too few sentences."
-    if not soup.find("a"):
-        return False, "Missing a link."
-    closings = {
-        "sincerely","best regards","kind regards","warm regards","regards",
-        "best wishes","all the best","thank you","thanks again","many thanks",
-        "with appreciation","appreciatively","respectfully","respectfully yours",
-        "yours truly","cheers","take care","looking forward to your response",
-        "thanks for your time","have a great day"
+        if name in dangerous:
+            tag.decompose()
+            continue
+
+        if name in allowed:
+            attrs = {}
+            if name == "a" and "href" in tag.attrs:
+                attrs["href"] = tag["href"]
+                attrs["style"] = A_STYLE
+                attrs["target"] = "_blank"
+            tag.attrs = attrs
+        else:
+            tag.unwrap()
+
+    return str(soup)
+
+def summarize_counts(html_text: str):
+    soup = BeautifulSoup(html_text, "html.parser")
+    full_text = soup.get_text(" ").strip()
+    sentences = sum(1 for part in SENT_SPLIT.split(full_text) if part.strip())
+
+    p_count  = len(soup.find_all("p"))
+    li_count = len(soup.find_all("li"))
+    blocks   = p_count + li_count
+
+    paras = [p.get_text().strip() for p in soup.find_all("p")]
+    greeting_starts = ("hi","hello","hey","dear","good morning","good afternoon","good evening")
+    has_greeting = any(p.lower().startswith(greeting_starts) for p in paras[:2])
+
+    def looks_like_contact(s):
+        return ("@" in s or
+                re.search(r'\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b', s) or
+                "www." in s or
+                re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', s))
+    common_closing = ("regards","thanks","thank you","cheers","best","sincerely",
+                      "warmly","respectfully","yours","appreciate")
+    has_signature = any(looks_like_contact(p) or any(w in p.lower() for w in common_closing) for p in paras[-3:])
+
+    return {
+        "sentences": sentences,
+        "p_count": p_count,
+        "li_count": li_count,
+        "blocks": blocks,
+        "has_greeting": has_greeting,
+        "has_signature": has_signature,
+        "length_chars": len(full_text),
     }
-    idx = None
-    for i,p in enumerate(paras):
-        t = p.get_text().strip().lower()
-        if any(t==f"{c}," or t==f"{c}!" for c in closings):
-            idx = i
-            break
-    if idx is None:
-        return False, "Missing approved closing."
-    if len(paras) <= idx+1:
+
+def validate(html_text: str, mode: Literal["balanced","strict","relaxed"]="balanced") -> (bool, str):
+    c = summarize_counts(html_text)
+    if c["length_chars"] == 0:
+        return False, "Empty email."
+
+    if mode == "relaxed":
+        return True, "OK"
+
+    if mode == "balanced":
+        if not (c["sentences"] >= 2 or c["blocks"] >= 2):
+            return False, "Too brief—please add more content."
+        return True, "OK"
+
+    # strict
+    if not (c["sentences"] >= 3 or c["blocks"] >= 3):
+        return False, "Too brief—please add more content."
+    if not c["has_greeting"]:
+        return False, "Missing greeting."
+    if not c["has_signature"]:
         return False, "Missing signature."
     return True, "OK"
 
-# ────────────────────────────────────────────────────────────────────────────────
-# Models
-# ────────────────────────────────────────────────────────────────────────────────
+def text_to_blocks(text: str):
+    text = text.replace("\r\n","\n").replace("\r","\n")
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    blocks = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if not ln.strip():
+            i += 1; continue
+        if LIST_LEADER.match(ln):
+            items = []
+            while i < len(lines) and LIST_LEADER.match(lines[i]):
+                items.append(LIST_LEADER.sub("", lines[i]).strip())
+                i += 1
+            if items: blocks.append({"type":"ul","items":items})
+            continue
+        para = [ln]
+        i += 1
+        while i < len(lines) and lines[i].strip() and not LIST_LEADER.match(lines[i]):
+            para.append(lines[i])
+            i += 1
+        blocks.append({"type":"p","text":" ".join(para).strip()})
+    return blocks
 
+# ───────────────────────────
+# Models
+# ───────────────────────────
 class Section(BaseModel):
     type: str
     content: Optional[str] = None
@@ -91,16 +171,89 @@ class Payload(BaseModel):
     content: List[Section]
     closing: Optional[str] = None
     signature: Optional[Union[str,List[str]]] = None
+    mode: Optional[Literal["balanced","strict","relaxed"]] = "balanced"
 
-# ────────────────────────────────────────────────────────────────────────────────
-# Endpoint
-# ────────────────────────────────────────────────────────────────────────────────
+class FreePayload(BaseModel):
+    subject: Optional[str] = None
+    body: str
+    mode: Optional[Literal["balanced","strict","relaxed"]] = "balanced"
+
+# ───────────────────────────
+# Routes
+# ───────────────────────────
+@app.get("/")
+def root():
+    return {"ok": True, "service": "simpmail-formatter-balanced-v2-html"}
+
+@app.post("/inspect")
+def inspect(data: Union[Payload, FreePayload]):
+    if isinstance(data, FreePayload):
+        raw = (data.body or "").strip()
+        if TAG_RE.search(raw):
+            content_html = replace_links(raw)
+            html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
+        else:
+            blocks = text_to_blocks(raw)
+            parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
+            for b in blocks:
+                if b["type"] == "p":
+                    parts.append(f'<p style="{P_STYLE}">{replace_links(b["text"])}</p>')
+                elif b["type"] == "ul":
+                    parts.append(f'<ul style="{UL_STYLE}">')
+                    for it in b["items"]:
+                        parts.append(f'<li style="{LI_STYLE}">{replace_links(it)}</li>')
+                    parts.append('</ul>')
+            parts.append("</div></body></html>")
+            html_out = "\n".join(parts)
+    else:
+        link_map, sections = {}, []
+        for sec in data.content:
+            if sec.type.lower() in ("web_link","web_links") and sec.items:
+                for itm in sec.items:
+                    if "|" in itm:
+                        a,u = itm.split("|",1)
+                        link_map[a.strip()] = u.strip()
+            else:
+                sections.append(sec)
+        html_parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
+        for sec in sections:
+            t = sec.type.lower()
+            if t == "greeting" and sec.content:
+                html_parts.append(f'<p data-role="greeting" style="{P_STYLE}">{sec.content}</p>')
+            elif t == "paragraph" and sec.content:
+                p = replace_links(sec.content)
+                for a,u in list(link_map.items()):
+                    p,c = re.subn(re.escape(a), f'<a href="{u}" style="{A_STYLE}" target="_blank">{a}</a>', p, 1)
+                    if c: del link_map[a]
+                html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
+            elif t == "bullet_points" and sec.items:
+                html_parts.append(f'<ul style="{UL_STYLE}">')
+                for itm in sec.items:
+                    p = replace_links(itm)
+                    html_parts.append(f'<li style="{LI_STYLE}">{p}</li>')
+                html_parts.append('</ul>')
+            else:
+                if sec.content:
+                    p = replace_links(sec.content)
+                    html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
+        for a,u in link_map.items():
+            html_parts.append(f'<p style="{P_STYLE}"><a href="{u}" style="{A_STYLE}" target="_blank">{a}</a></p>')
+        if isinstance(data, Payload):
+            if data.closing:
+                html_parts.append(f'<p style="{P_STYLE}">{data.closing}</p>')
+            if data.signature:
+                sig = "\n".join(data.signature) if isinstance(data.signature,list) else data.signature
+                html_parts.append(f'<p style="{P_STYLE}">{sig.replace(chr(10),"<br>")}</p>')
+        html_parts.append("</div></body></html>")
+        html_out = "\n".join(html_parts)
+
+    html_out = sanitize_html(html_out)
+    counts = summarize_counts(html_out)
+    return {"counts": counts, "would_pass_balanced": (counts["sentences"]>=2 or counts["blocks"]>=2)}
 
 @app.post("/format-email-dynamic")
-async def format_email_dynamic(data: Payload):
-    # extract any pipe-links
-    link_map = {}
-    sections = []
+def format_email_dynamic(data: Payload):
+    link_map, sections = {}, []
     for sec in data.content:
         if sec.type.lower() in ("web_link","web_links") and sec.items:
             for itm in sec.items:
@@ -110,68 +263,112 @@ async def format_email_dynamic(data: Payload):
         else:
             sections.append(sec)
 
-    html = [f"<html><head><style>{CSS}</style></head><body><div class='container'>"]
+    html_parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
 
     for sec in sections:
         t = sec.type.lower()
-
-        # greeting
-        if t=="greeting" and sec.content:
-            html.append(f'<p class="greeting">{sec.content}</p>')
-
-        # paragraph
-        elif t=="paragraph" and sec.content:
+        if t == "greeting" and sec.content:
+            html_parts.append(f'<p data-role="greeting" style="{P_STYLE}">{sec.content}</p>')
+        elif t == "paragraph" and sec.content:
             p = replace_links(sec.content)
             for a,u in list(link_map.items()):
-                p,count = re.subn(re.escape(a), f'<a href="{u}" target="_blank">{a}</a>', p,1)
-                if count: del link_map[a]
-            html.append(f"<p>{p}</p>")
-
-        # bullet_points (only if items exist and none start with emoji or number)
-        elif t=="bullet_points" and sec.items:
-            if any(starts_with_emoji(i) or starts_with_number(i) for i in sec.items):
-                # treat each as paragraph
+                p,c = re.subn(re.escape(a), f'<a href="{u}" style="{A_STYLE}" target="_blank">{a}</a>', p, 1)
+                if c: del link_map[a]
+            html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
+        elif t == "bullet_points" and sec.items:
+            pre = any(bool(re.match(r'^\s*\d+[.)]\s+', i)) or unicodedata.category(i[:1]).startswith(("So","Sk")) for i in sec.items if i)
+            if pre:
                 for itm in sec.items:
                     p = replace_links(itm)
-                    for a,u in list(link_map.items()):
-                        p,c = re.subn(re.escape(a), f'<a href="{u}" target="_blank">{a}</a>', p,1)
-                        if c: del link_map[a]
-                    html.append(f"<p>{p}</p>")
+                    html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
             else:
-                html.append("<ul>")
+                html_parts.append(f'<ul style="{UL_STYLE}">')
                 for itm in sec.items:
                     p = replace_links(itm)
-                    for a,u in list(link_map.items()):
-                        p,c = re.subn(re.escape(a), f'<a href="{u}" target="_blank">{a}</a>', p,1)
-                        if c: del link_map[a]
-                    html.append(f"<li>{p}</li>")
-                html.append("</ul>")
-
-        # fallback
+                    html_parts.append(f'<li style="{LI_STYLE}">{p}</li>')
+                html_parts.append('</ul>')
         else:
             if sec.content:
                 p = replace_links(sec.content)
-                for a,u in list(link_map.items()):
-                    p,c = re.subn(re.escape(a), f'<a href="{u}" target="_blank">{a}</a>', p,1)
-                    if c: del link_map[a]
-                html.append(f"<p>{p}</p>")
+                html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
 
-    # leftover pipe-links
     for a,u in link_map.items():
-        html.append(f'<p><a href="{u}" target="_blank">{a}</a></p>')
+        html_parts.append(f'<p style="{P_STYLE}"><a href="{u}" style="{A_STYLE}" target="_blank">{a}</a></p>')
 
-    # closing & signature
     if data.closing:
-        html.append(f"<p>{data.closing}</p>")
+        html_parts.append(f'<p style="{P_STYLE}">{data.closing}</p>')
     if data.signature:
-        sig = "\n".join(data.signature) if isinstance(data.signature,list) else data.signature
-        html.append(f"<p>{sig.replace(chr(10),'<br>')}</p>")
+        sig = "\n".join(data.signature) if isinstance(data.signature, list) else data.signature
+        html_parts.append(f'<p style="{P_STYLE}">{sig.replace(chr(10),"<br>")}</p>')
 
-    html.append("</div></body></html>")
-    body = "\n".join(html)
+    html_parts.append("</div></body></html>")
+    body = "\n".join(html_parts)
 
-    ok,msg = validate(body)
+    body = sanitize_html(body)
+    ok,msg = validate(body, mode=data.mode or "balanced")
     if not ok:
         raise HTTPException(status_code=422, detail=f"Invalid email: {msg}")
-
     return {"subject": data.subject or "", "body": body}
+
+@app.post("/format-email-freeform")
+def format_email_freeform(data: FreePayload):
+    raw = (data.body or "").strip()
+    if not raw:
+        raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
+
+    if TAG_RE.search(raw):
+        content_html = replace_links(raw)
+        html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
+    else:
+        blocks = text_to_blocks(raw)
+        parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
+        for b in blocks:
+            if b["type"] == "p":
+                parts.append(f'<p style="{P_STYLE}">{replace_links(b["text"])}</p>')
+            elif b["type"] == "ul":
+                parts.append(f'<ul style="{UL_STYLE}">')
+                for it in b["items"]:
+                    parts.append(f'<li style="{LI_STYLE}">{replace_links(it)}</li>')
+                parts.append('</ul>')
+        parts.append("</div></body></html>")
+        html_out = "\n".join(parts)
+
+    html_out = sanitize_html(html_out)
+    ok,msg = validate(html_out, mode=data.mode or "balanced")
+    if not ok:
+        raise HTTPException(status_code=422, detail=f"Invalid email: {msg}")
+    return {"subject": data.subject or "", "body": html_out}
+
+@app.post("/format-email-freeform-html", response_class=HTMLResponse)
+def format_email_freeform_html(data: FreePayload):
+    """Return HTML directly so the browser renders it (no JSON wrapping)."""
+    raw = (data.body or "").strip()
+    if not raw:
+        raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
+
+    if TAG_RE.search(raw):
+        content_html = replace_links(raw)
+        html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
+    else:
+        blocks = text_to_blocks(raw)
+        parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
+        for b in blocks:
+            if b["type"] == "p":
+                parts.append(f'<p style="{P_STYLE}">{replace_links(b["text"])}</p>')
+            elif b["type"] == "ul":
+                parts.append(f'<ul style="{UL_STYLE}">')
+                for it in b["items"]:
+                    parts.append(f'<li style="{LI_STYLE}">{replace_links(it)}</li>')
+                parts.append('</ul>')
+        parts.append("</div></body></html>")
+        html_out = "\n".join(parts)
+
+    html_out = sanitize_html(html_out)
+    ok,msg = validate(html_out, mode=data.mode or "balanced")
+    if not ok:
+        raise HTTPException(status_code=422, detail=f"Invalid email: {msg}")
+    return HTMLResponse(content=html_out)
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

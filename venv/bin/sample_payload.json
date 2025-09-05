@@ -1,0 +1,11 @@
+
+{
+  "subject": "Demo: Left aligned, no gray",
+  "content": [
+    {"type": "greeting", "content": "Hi there,"},
+    {"type": "paragraph", "content": "Here is a link to our site: https://example.com and [Docs](https://example.com/docs)."},
+    {"type": "bullet_points", "items": ["One item", "Second item", "Third item"]}
+  ],
+  "closing": "Best regards,",
+  "signature": ["Simpmail Bot", "simpmail@example.com"]
+}
