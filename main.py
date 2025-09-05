@@ -1,11 +1,11 @@
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, PlainTextResponse
 from pydantic import BaseModel
 from typing import List, Optional, Union, Literal
 from bs4 import BeautifulSoup
 import re, unicodedata
 
-app = FastAPI(title="Simpmail Formatter (Balanced v2, HTML preview)")
+app = FastAPI(title="Simpmail Formatter (Balanced v2 + GET helpers)")
 
 # ───────────────────────────
 # Regexes
@@ -179,12 +179,86 @@ class FreePayload(BaseModel):
     mode: Optional[Literal["balanced","strict","relaxed"]] = "balanced"
 
 # ───────────────────────────
-# Routes
+# GET helpers to avoid 405 confusion
 # ───────────────────────────
-@app.get("/")
-def root():
-    return {"ok": True, "service": "simpmail-formatter-balanced-v2-html"}
+@app.get("/", include_in_schema=False)
+def home_redirect():
+    return RedirectResponse(url="/docs", status_code=302)
 
+@app.get("/format-email-dynamic", response_class=JSONResponse, include_in_schema=False)
+def get_dynamic_example():
+    example = {
+        "subject": "Example subject",
+        "mode": "balanced",
+        "content": [
+            {"type":"greeting","content":"Hi there,"},
+            {"type":"paragraph","content":"This is a sample paragraph with a bare domain example.com and a www.example.org/docs link."},
+            {"type":"paragraph","content":"Second paragraph to satisfy validation."}
+        ],
+        "closing":"Best regards,",
+        "signature":["Your Name","you@example.com"]
+    }
+    return {"message":"POST JSON to this same path to format. See /docs for the schema.", "example": example}
+
+@app.get("/format-email-freeform", response_class=JSONResponse, include_in_schema=False)
+def get_freeform_example():
+    example = {
+        "subject":"Example subject",
+        "mode":"balanced",
+        "body":"Hello,\n\nThis is a sample email body with example.com and https://example.org.\n\nBest,\nYou"
+    }
+    return {"message":"POST JSON with 'body' (plain text or HTML). See /docs.", "example": example}
+
+@app.get("/format-email-freeform-html", response_class=HTMLResponse, include_in_schema=False)
+def freeform_html_form():
+    # tiny test page so GET in a browser always returns something useful
+    return f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Simpmail Freeform Preview</title></head>
+<body style="{BODY_STYLE}">
+<div style="{WRAP_STYLE}">
+  <h3 style="margin:16px 0;">Simpmail Freeform Preview</h3>
+  <p style="{P_STYLE}">Paste your email text and click Preview. This makes a <code>POST</code> to <code>/format-email-freeform-html</code> and shows the rendered email.</p>
+  <form onsubmit="event.preventDefault();preview();">
+    <textarea id="body" style="width:100%;height:200px;margin:8px 0;">Hello,
+
+This is a quick test. Visit example.com or https://example.org/docs.
+
+Best,
+You</textarea>
+    <div style="margin:8px 0;">
+      Subject: <input id="subject" value="Quick test" />
+      Mode:
+      <select id="mode">
+        <option>balanced</option>
+        <option>strict</option>
+        <option>relaxed</option>
+      </select>
+      <button type="submit">Preview</button>
+    </div>
+  </form>
+  <script>
+    async function preview(){{
+      const subject = document.getElementById('subject').value;
+      const mode = document.getElementById('mode').value;
+      const body = document.getElementById('body').value;
+      const res = await fetch('/format-email-freeform-html', {{
+        method: 'POST',
+        headers: {{'Content-Type':'application/json'}},
+        body: JSON.stringify({{subject, mode, body}})
+      }});
+      const html = await res.text();
+      const w = window.open('about:blank','_blank');
+      w.document.open();
+      w.document.write(html);
+      w.document.close();
+    }}
+  </script>
+  <p style="{P_STYLE}">For full API docs, visit <a href="/docs" style="{A_STYLE}">/docs</a>.</p>
+</div></body></html>"""
+
+# ───────────────────────────
+# Core routes
+# ───────────────────────────
 @app.post("/inspect")
 def inspect(data: Union[Payload, FreePayload]):
     if isinstance(data, FreePayload):
