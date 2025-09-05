@@ -5,7 +5,7 @@ from typing import List, Optional, Union, Literal, Dict, Any
 from bs4 import BeautifulSoup
 import re, unicodedata
 
-app = FastAPI(title="Simpmail Formatter (Balanced v2 + GET/POST / helpers)")
+app = FastAPI(title="Simpmail Formatter (Balanced v2 + helpers + link fix)")
 
 # ───────────────────────────
 # Regexes
@@ -38,18 +38,41 @@ A_STYLE    = "color:#0b57d0;text-decoration:none;"
 # Helpers
 # ───────────────────────────
 def replace_links(text: str) -> str:
-    text = MD_LINK_RE.sub(r'<a href="\2" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
-    text = BARE_URL_RE.sub(r'<a href="\1" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
-    def _dom(m):
+    """Convert Markdown-style [text](url), bare http(s), www, and domains into clickable links."""
+
+    # 1) Markdown [label](url)
+    def md_sub(m):
+        label, url = m.group(1), m.group(2)
+        href = url if url.startswith(("http://", "https://")) else "http://" + url
+        return f'<a href="{href}" style="{A_STYLE}" target="_blank">{label}</a>'
+    text = MD_LINK_RE.sub(md_sub, text)
+
+    # 2) Explicit http(s):// links
+    def bare_sub(m):
         url = m.group(1)
-        href = url if url.startswith(("http://","https://")) else "http://" + url
+        return f'<a href="{url}" style="{A_STYLE}" target="_blank">{url}</a>'
+    text = BARE_URL_RE.sub(bare_sub, text)
+
+    # 3) www. and bare domains (no scheme)
+    def dom_sub(m):
+        url = m.group(1)
+        href = url if url.startswith(("http://", "https://")) else "http://" + url
         return f'<a href="{href}" style="{A_STYLE}" target="_blank">{url}</a>'
-    return DOMAIN_RE.sub(_dom, text)
+    text = DOMAIN_RE.sub(dom_sub, text)
+
+    return text
 
 def sanitize_html(html_text: str) -> str:
+    """
+    Email-safe sanitizer:
+    - Remove <script>/<style>
+    - Allow common inline tags and anchors
+    - Unwrap everything else so inner content survives (html/body/div/table/etc.)
+    """
     soup = BeautifulSoup(html_text, "html.parser")
     dangerous = {"script", "style"}
     allowed   = {"p","br","a","ul","ol","li","b","strong","i","em","span","code"}
+
     for tag in soup.find_all(True):
         name = tag.name.lower()
         if name in dangerous:
@@ -70,34 +93,47 @@ def summarize_counts(html_text: str):
     soup = BeautifulSoup(html_text, "html.parser")
     full_text = soup.get_text(" ").strip()
     sentences = sum(1 for part in SENT_SPLIT.split(full_text) if part.strip())
+
     p_count  = len(soup.find_all("p"))
     li_count = len(soup.find_all("li"))
     blocks   = p_count + li_count
+
     paras = [p.get_text().strip() for p in soup.find_all("p")]
     greeting_starts = ("hi","hello","hey","dear","good morning","good afternoon","good evening")
     has_greeting = any(p.lower().startswith(greeting_starts) for p in paras[:2])
+
     def looks_like_contact(s):
         return ("@" in s or
                 re.search(r'\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b', s) or
                 "www." in s or
                 re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', s))
-    common_closing = ("regards","thanks","thank you","cheers","best","sincerely","warmly","respectfully","yours","appreciate")
+    common_closing = ("regards","thanks","thank you","cheers","best","sincerely",
+                      "warmly","respectfully","yours","appreciate")
     has_signature = any(looks_like_contact(p) or any(w in p.lower() for w in common_closing) for p in paras[-3:])
+
     return {
-        "sentences": sentences, "p_count": p_count, "li_count": li_count, "blocks": blocks,
-        "has_greeting": has_greeting, "has_signature": has_signature, "length_chars": len(full_text),
+        "sentences": sentences,
+        "p_count": p_count,
+        "li_count": li_count,
+        "blocks": blocks,
+        "has_greeting": has_greeting,
+        "has_signature": has_signature,
+        "length_chars": len(full_text),
     }
 
 def validate(html_text: str, mode: Literal["balanced","strict","relaxed"]="balanced") -> (bool, str):
     c = summarize_counts(html_text)
     if c["length_chars"] == 0:
         return False, "Empty email."
+
     if mode == "relaxed":
         return True, "OK"
+
     if mode == "balanced":
         if not (c["sentences"] >= 2 or c["blocks"] >= 2):
             return False, "Too brief—please add more content."
         return True, "OK"
+
     # strict
     if not (c["sentences"] >= 3 or c["blocks"] >= 3):
         return False, "Too brief—please add more content."
@@ -204,16 +240,10 @@ async function preview(){{
 </div></body></html>"""
 
 # ───────────────────────────
-# POST "/" catch-all (solve 405 when clients POST to root)
+# POST "/" catch-all (route freeform/structured; avoids 405 at root)
 # ───────────────────────────
 @app.post("/", response_class=JSONResponse)
 def root_post_router(data: Dict[str, Any]):
-    """
-    Accepts either:
-      - Freeform: {"subject": "...", "body": "...", "mode": "..."}
-      - Structured: {"subject": "...", "content": [...], "closing": "...", "signature": ... , "mode": "..."}
-    Routes to the correct formatter and returns the same JSON shape as those endpoints.
-    """
     if "body" in data:
         try:
             payload = FreePayload(**data)
@@ -310,7 +340,9 @@ def format_email_dynamic(data: Payload):
                     link_map[a.strip()] = u.strip()
         else:
             sections.append(sec)
+
     html_parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
+
     for sec in sections:
         t = sec.type.lower()
         if t == "greeting" and sec.content:
@@ -337,15 +369,19 @@ def format_email_dynamic(data: Payload):
             if sec.content:
                 p = replace_links(sec.content)
                 html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
+
     for a,u in link_map.items():
         html_parts.append(f'<p style="{P_STYLE}"><a href="{u}" style="{A_STYLE}" target="_blank">{a}</a></p>')
+
     if data.closing:
         html_parts.append(f'<p style="{P_STYLE}">{data.closing}</p>')
     if data.signature:
         sig = "\n".join(data.signature) if isinstance(data.signature, list) else data.signature
         html_parts.append(f'<p style="{P_STYLE}">{sig.replace(chr(10),"<br>")}</p>')
+
     html_parts.append("</div></body></html>")
     body = "\n".join(html_parts)
+
     body = sanitize_html(body)
     ok,msg = validate(body, mode=data.mode or "balanced")
     if not ok:
@@ -357,6 +393,7 @@ def format_email_freeform(data: FreePayload):
     raw = (data.body or "").strip()
     if not raw:
         raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
+
     if TAG_RE.search(raw):
         content_html = replace_links(raw)
         html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
@@ -373,6 +410,7 @@ def format_email_freeform(data: FreePayload):
                 parts.append('</ul>')
         parts.append("</div></body></html>")
         html_out = "\n".join(parts)
+
     html_out = sanitize_html(html_out)
     ok,msg = validate(html_out, mode=data.mode or "balanced")
     if not ok:
@@ -384,6 +422,7 @@ def format_email_freeform_html(data: FreePayload):
     raw = (data.body or "").strip()
     if not raw:
         raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
+
     if TAG_RE.search(raw):
         content_html = replace_links(raw)
         html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
@@ -400,6 +439,7 @@ def format_email_freeform_html(data: FreePayload):
                 parts.append('</ul>')
         parts.append("</div></body></html>")
         html_out = "\n".join(parts)
+
     html_out = sanitize_html(html_out)
     ok,msg = validate(html_out, mode=data.mode or "balanced")
     if not ok:
