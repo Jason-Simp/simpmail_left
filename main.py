@@ -1,11 +1,11 @@
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, PlainTextResponse
-from pydantic import BaseModel
-from typing import List, Optional, Union, Literal
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, ValidationError
+from typing import List, Optional, Union, Literal, Dict, Any
 from bs4 import BeautifulSoup
 import re, unicodedata
 
-app = FastAPI(title="Simpmail Formatter (Balanced v2 + GET helpers)")
+app = FastAPI(title="Simpmail Formatter (Balanced v2 + GET/POST / helpers)")
 
 # ───────────────────────────
 # Regexes
@@ -38,11 +38,8 @@ A_STYLE    = "color:#0b57d0;text-decoration:none;"
 # Helpers
 # ───────────────────────────
 def replace_links(text: str) -> str:
-    # [text](url)
     text = MD_LINK_RE.sub(r'<a href="\2" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
-    # https://... or http://...
     text = BARE_URL_RE.sub(r'<a href="\1" style="' + A_STYLE + r'" target="_blank">\1</a>', text)
-    # bare domains / www.
     def _dom(m):
         url = m.group(1)
         href = url if url.startswith(("http://","https://")) else "http://" + url
@@ -50,24 +47,14 @@ def replace_links(text: str) -> str:
     return DOMAIN_RE.sub(_dom, text)
 
 def sanitize_html(html_text: str) -> str:
-    """
-    Email-safe sanitizer:
-    - Decompose dangerous tags (script, style)
-    - Allow common inline tags and anchors
-    - For everything else (html/body/div/table/etc.), UNWRAP (keep contents)
-    """
     soup = BeautifulSoup(html_text, "html.parser")
-
     dangerous = {"script", "style"}
     allowed   = {"p","br","a","ul","ol","li","b","strong","i","em","span","code"}
-
     for tag in soup.find_all(True):
         name = tag.name.lower()
-
         if name in dangerous:
             tag.decompose()
             continue
-
         if name in allowed:
             attrs = {}
             if name == "a" and "href" in tag.attrs:
@@ -77,54 +64,40 @@ def sanitize_html(html_text: str) -> str:
             tag.attrs = attrs
         else:
             tag.unwrap()
-
     return str(soup)
 
 def summarize_counts(html_text: str):
     soup = BeautifulSoup(html_text, "html.parser")
     full_text = soup.get_text(" ").strip()
     sentences = sum(1 for part in SENT_SPLIT.split(full_text) if part.strip())
-
     p_count  = len(soup.find_all("p"))
     li_count = len(soup.find_all("li"))
     blocks   = p_count + li_count
-
     paras = [p.get_text().strip() for p in soup.find_all("p")]
     greeting_starts = ("hi","hello","hey","dear","good morning","good afternoon","good evening")
     has_greeting = any(p.lower().startswith(greeting_starts) for p in paras[:2])
-
     def looks_like_contact(s):
         return ("@" in s or
                 re.search(r'\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b', s) or
                 "www." in s or
                 re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', s))
-    common_closing = ("regards","thanks","thank you","cheers","best","sincerely",
-                      "warmly","respectfully","yours","appreciate")
+    common_closing = ("regards","thanks","thank you","cheers","best","sincerely","warmly","respectfully","yours","appreciate")
     has_signature = any(looks_like_contact(p) or any(w in p.lower() for w in common_closing) for p in paras[-3:])
-
     return {
-        "sentences": sentences,
-        "p_count": p_count,
-        "li_count": li_count,
-        "blocks": blocks,
-        "has_greeting": has_greeting,
-        "has_signature": has_signature,
-        "length_chars": len(full_text),
+        "sentences": sentences, "p_count": p_count, "li_count": li_count, "blocks": blocks,
+        "has_greeting": has_greeting, "has_signature": has_signature, "length_chars": len(full_text),
     }
 
 def validate(html_text: str, mode: Literal["balanced","strict","relaxed"]="balanced") -> (bool, str):
     c = summarize_counts(html_text)
     if c["length_chars"] == 0:
         return False, "Empty email."
-
     if mode == "relaxed":
         return True, "OK"
-
     if mode == "balanced":
         if not (c["sentences"] >= 2 or c["blocks"] >= 2):
             return False, "Too brief—please add more content."
         return True, "OK"
-
     # strict
     if not (c["sentences"] >= 3 or c["blocks"] >= 3):
         return False, "Too brief—please add more content."
@@ -150,11 +123,9 @@ def text_to_blocks(text: str):
                 i += 1
             if items: blocks.append({"type":"ul","items":items})
             continue
-        para = [ln]
-        i += 1
+        para = [ln]; i += 1
         while i < len(lines) and lines[i].strip() and not LIST_LEADER.match(lines[i]):
-            para.append(lines[i])
-            i += 1
+            para.append(lines[i]); i += 1
         blocks.append({"type":"p","text":" ".join(para).strip()})
     return blocks
 
@@ -179,7 +150,7 @@ class FreePayload(BaseModel):
     mode: Optional[Literal["balanced","strict","relaxed"]] = "balanced"
 
 # ───────────────────────────
-# GET helpers to avoid 405 confusion
+# GET helpers (avoid 405 on GET)
 # ───────────────────────────
 @app.get("/", include_in_schema=False)
 def home_redirect():
@@ -188,73 +159,77 @@ def home_redirect():
 @app.get("/format-email-dynamic", response_class=JSONResponse, include_in_schema=False)
 def get_dynamic_example():
     example = {
-        "subject": "Example subject",
-        "mode": "balanced",
-        "content": [
+        "subject":"Example subject","mode":"balanced",
+        "content":[
             {"type":"greeting","content":"Hi there,"},
-            {"type":"paragraph","content":"This is a sample paragraph with a bare domain example.com and a www.example.org/docs link."},
+            {"type":"paragraph","content":"Paragraph with example.com and www.example.org/docs."},
             {"type":"paragraph","content":"Second paragraph to satisfy validation."}
         ],
-        "closing":"Best regards,",
-        "signature":["Your Name","you@example.com"]
+        "closing":"Best regards,","signature":["Your Name","you@example.com"]
     }
-    return {"message":"POST JSON to this same path to format. See /docs for the schema.", "example": example}
+    return {"message":"POST JSON here to format. See /docs.", "example": example}
 
 @app.get("/format-email-freeform", response_class=JSONResponse, include_in_schema=False)
 def get_freeform_example():
-    example = {
-        "subject":"Example subject",
-        "mode":"balanced",
-        "body":"Hello,\n\nThis is a sample email body with example.com and https://example.org.\n\nBest,\nYou"
-    }
+    example = {"subject":"Example subject","mode":"balanced","body":"Hello,\n\nTry example.com or https://example.org.\n\nBest,\nYou"}
     return {"message":"POST JSON with 'body' (plain text or HTML). See /docs.", "example": example}
 
 @app.get("/format-email-freeform-html", response_class=HTMLResponse, include_in_schema=False)
 def freeform_html_form():
-    # tiny test page so GET in a browser always returns something useful
-    return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Simpmail Freeform Preview</title></head>
-<body style="{BODY_STYLE}">
-<div style="{WRAP_STYLE}">
-  <h3 style="margin:16px 0;">Simpmail Freeform Preview</h3>
-  <p style="{P_STYLE}">Paste your email text and click Preview. This makes a <code>POST</code> to <code>/format-email-freeform-html</code> and shows the rendered email.</p>
-  <form onsubmit="event.preventDefault();preview();">
-    <textarea id="body" style="width:100%;height:200px;margin:8px 0;">Hello,
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Simpmail Preview</title></head>
+<body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">
+<h3 style="margin:16px 0;">Simpmail Freeform Preview</h3>
+<form onsubmit="event.preventDefault();preview();">
+<textarea id="body" style="width:100%;height:200px;margin:8px 0;">Hello,
 
 This is a quick test. Visit example.com or https://example.org/docs.
 
 Best,
 You</textarea>
-    <div style="margin:8px 0;">
-      Subject: <input id="subject" value="Quick test" />
-      Mode:
-      <select id="mode">
-        <option>balanced</option>
-        <option>strict</option>
-        <option>relaxed</option>
-      </select>
-      <button type="submit">Preview</button>
-    </div>
-  </form>
-  <script>
-    async function preview(){{
-      const subject = document.getElementById('subject').value;
-      const mode = document.getElementById('mode').value;
-      const body = document.getElementById('body').value;
-      const res = await fetch('/format-email-freeform-html', {{
-        method: 'POST',
-        headers: {{'Content-Type':'application/json'}},
-        body: JSON.stringify({{subject, mode, body}})
-      }});
-      const html = await res.text();
-      const w = window.open('about:blank','_blank');
-      w.document.open();
-      w.document.write(html);
-      w.document.close();
-    }}
-  </script>
-  <p style="{P_STYLE}">For full API docs, visit <a href="/docs" style="{A_STYLE}">/docs</a>.</p>
+<div style="margin:8px 0;">
+Subject: <input id="subject" value="Quick test" />
+Mode: <select id="mode"><option>balanced</option><option>strict</option><option>relaxed</option></select>
+<button type="submit">Preview</button>
+</div></form>
+<script>
+async function preview(){{
+  const subject=document.getElementById('subject').value;
+  const mode=document.getElementById('mode').value;
+  const body=document.getElementById('body').value;
+  const r=await fetch('/format-email-freeform-html',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{subject,mode,body}})}});
+  const html=await r.text(); const w=window.open('about:blank','_blank'); w.document.open(); w.document.write(html); w.document.close();
+}}
+</script>
+<p style="{P_STYLE}">Full API docs: <a href="/docs" style="{A_STYLE}">/docs</a>.</p>
 </div></body></html>"""
+
+# ───────────────────────────
+# POST "/" catch-all (solve 405 when clients POST to root)
+# ───────────────────────────
+@app.post("/", response_class=JSONResponse)
+def root_post_router(data: Dict[str, Any]):
+    """
+    Accepts either:
+      - Freeform: {"subject": "...", "body": "...", "mode": "..."}
+      - Structured: {"subject": "...", "content": [...], "closing": "...", "signature": ... , "mode": "..."}
+    Routes to the correct formatter and returns the same JSON shape as those endpoints.
+    """
+    if "body" in data:
+        try:
+            payload = FreePayload(**data)
+        except ValidationError as e:
+            raise HTTPException(status_code=422, detail=e.errors())
+        return format_email_freeform(payload)
+    if "content" in data:
+        try:
+            payload = Payload(**data)
+        except ValidationError as e:
+            raise HTTPException(status_code=422, detail=e.errors())
+        return format_email_dynamic(payload)
+    raise HTTPException(
+        status_code=422,
+        detail="Unrecognized payload. Provide either {'body': '...'} for freeform or {'content': [...]} for structured."
+    )
 
 # ───────────────────────────
 # Core routes
@@ -320,7 +295,6 @@ def inspect(data: Union[Payload, FreePayload]):
                 html_parts.append(f'<p style="{P_STYLE}">{sig.replace(chr(10),"<br>")}</p>')
         html_parts.append("</div></body></html>")
         html_out = "\n".join(html_parts)
-
     html_out = sanitize_html(html_out)
     counts = summarize_counts(html_out)
     return {"counts": counts, "would_pass_balanced": (counts["sentences"]>=2 or counts["blocks"]>=2)}
@@ -336,9 +310,7 @@ def format_email_dynamic(data: Payload):
                     link_map[a.strip()] = u.strip()
         else:
             sections.append(sec)
-
     html_parts = [f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">']
-
     for sec in sections:
         t = sec.type.lower()
         if t == "greeting" and sec.content:
@@ -365,19 +337,15 @@ def format_email_dynamic(data: Payload):
             if sec.content:
                 p = replace_links(sec.content)
                 html_parts.append(f'<p style="{P_STYLE}">{p}</p>')
-
     for a,u in link_map.items():
         html_parts.append(f'<p style="{P_STYLE}"><a href="{u}" style="{A_STYLE}" target="_blank">{a}</a></p>')
-
     if data.closing:
         html_parts.append(f'<p style="{P_STYLE}">{data.closing}</p>')
     if data.signature:
         sig = "\n".join(data.signature) if isinstance(data.signature, list) else data.signature
         html_parts.append(f'<p style="{P_STYLE}">{sig.replace(chr(10),"<br>")}</p>')
-
     html_parts.append("</div></body></html>")
     body = "\n".join(html_parts)
-
     body = sanitize_html(body)
     ok,msg = validate(body, mode=data.mode or "balanced")
     if not ok:
@@ -389,7 +357,6 @@ def format_email_freeform(data: FreePayload):
     raw = (data.body or "").strip()
     if not raw:
         raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
-
     if TAG_RE.search(raw):
         content_html = replace_links(raw)
         html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
@@ -406,7 +373,6 @@ def format_email_freeform(data: FreePayload):
                 parts.append('</ul>')
         parts.append("</div></body></html>")
         html_out = "\n".join(parts)
-
     html_out = sanitize_html(html_out)
     ok,msg = validate(html_out, mode=data.mode or "balanced")
     if not ok:
@@ -415,11 +381,9 @@ def format_email_freeform(data: FreePayload):
 
 @app.post("/format-email-freeform-html", response_class=HTMLResponse)
 def format_email_freeform_html(data: FreePayload):
-    """Return HTML directly so the browser renders it (no JSON wrapping)."""
     raw = (data.body or "").strip()
     if not raw:
         raise HTTPException(status_code=422, detail="Invalid email: Empty email body.")
-
     if TAG_RE.search(raw):
         content_html = replace_links(raw)
         html_out = f'<html><body style="{BODY_STYLE}"><div style="{WRAP_STYLE}">{content_html}</div></body></html>'
@@ -436,7 +400,6 @@ def format_email_freeform_html(data: FreePayload):
                 parts.append('</ul>')
         parts.append("</div></body></html>")
         html_out = "\n".join(parts)
-
     html_out = sanitize_html(html_out)
     ok,msg = validate(html_out, mode=data.mode or "balanced")
     if not ok:
