@@ -5,16 +5,22 @@ from typing import List, Optional, Union, Literal, Dict, Any
 from bs4 import BeautifulSoup
 import re, unicodedata
 
-app = FastAPI(title="Simpmail Formatter (Balanced v2 + helpers + link fix)")
+app = FastAPI(title="Simpmail Formatter (Balanced v2 + helpers + hardened links)")
 
 # ───────────────────────────
 # Regexes
 # ───────────────────────────
+# Markdown link (we’ll use a more permissive pattern in replace_links)
 MD_LINK_RE   = re.compile(r'\[(.*?)\]\((https?://[^\s)]+)\)')
+# Bare http(s)
 BARE_URL_RE  = re.compile(r'(?<!["\'>])\b(https?://[^\s<]+)\b')
+# www.* and naked domains (skip emails)
 DOMAIN_RE    = re.compile(r'(?<!@)\b((?:https?://)?(?:www\.)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s<]*)?)\b')
+# Sentences
 SENT_SPLIT   = re.compile(r'[\.!?]+')
+# Any HTML-looking tag
 TAG_RE       = re.compile(r'<[a-zA-Z][\s\S]*?>')
+# List leaders for text -> bullets
 LIST_LEADER  = re.compile(r'^\s*(?:[-*•]|(?:\d+)[.)])\s+')
 
 # ───────────────────────────
@@ -38,27 +44,53 @@ A_STYLE    = "color:#0b57d0;text-decoration:none;"
 # Helpers
 # ───────────────────────────
 def replace_links(text: str) -> str:
-    """Convert Markdown-style [text](url), bare http(s), www, and domains into clickable links."""
+    """
+    Robust linkifier:
+      1) Convert Markdown-style [label](url) with optional spaces.
+      2) Protect converted <a>...</a> so later passes won't touch them.
+      3) Linkify bare http(s)://...
+      4) Linkify www.* and bare domains (prepend http://).
+      5) Restore protected anchors.
+    """
+    # 1) Markdown links (allow spaces around url parens; allow emoji/punct in label)
+    MD_ANY = re.compile(r'\[(.+?)\]\(\s*(https?://[^\s)]+)\s*\)', flags=re.UNICODE)
 
-    # 1) Markdown [label](url)
     def md_sub(m):
-        label, url = m.group(1), m.group(2)
-        href = url if url.startswith(("http://", "https://")) else "http://" + url
+        label = m.group(1)
+        url   = m.group(2)
+        href  = url if url.startswith(("http://", "https://")) else "http://" + url
         return f'<a href="{href}" style="{A_STYLE}" target="_blank">{label}</a>'
-    text = MD_LINK_RE.sub(md_sub, text)
 
-    # 2) Explicit http(s):// links
+    text = MD_ANY.sub(md_sub, text)
+
+    # 2) Protect already-built anchors so later regexes don't mangle attributes/text inside
+    anchor_map: Dict[str, str] = {}
+
+    def protect(match: re.Match) -> str:
+        token = f"@@ANCHOR{len(anchor_map)}@@"
+        anchor_map[token] = match.group(0)
+        return token
+
+    text = re.sub(r'<a\s+[^>]*>.*?</a>', protect, text, flags=re.IGNORECASE | re.DOTALL)
+
+    # 3) Bare http(s):// URLs
     def bare_sub(m):
         url = m.group(1)
         return f'<a href="{url}" style="{A_STYLE}" target="_blank">{url}</a>'
+
     text = BARE_URL_RE.sub(bare_sub, text)
 
-    # 3) www. and bare domains (no scheme)
+    # 4) www.* and bare domains
     def dom_sub(m):
         url = m.group(1)
         href = url if url.startswith(("http://", "https://")) else "http://" + url
         return f'<a href="{href}" style="{A_STYLE}" target="_blank">{url}</a>'
+
     text = DOMAIN_RE.sub(dom_sub, text)
+
+    # 5) Restore protected anchors
+    for token, anchor_html in anchor_map.items():
+        text = text.replace(token, anchor_html)
 
     return text
 
